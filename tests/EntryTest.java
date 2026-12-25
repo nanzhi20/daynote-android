@@ -16,6 +16,14 @@ public class EntryTest {
         check(Entry.parse("0.1",true)+Entry.parse("0.2",true)==30,"exact addition");
         check(Entry.parse("999999999.99",true)==99999999999L,"maximum");
         check("1,234.50".equals(Entry.display(123450)),"display");
+        check("0.".equals(Entry.key("",".")),"leading decimal point");
+        check("5".equals(Entry.key("0","5")),"replace leading zero");
+        check("0.08".equals(Entry.key("0.0","8")),"cent keypad");
+        check("0.08".equals(Entry.key("0.08","9")),"reject third decimal");
+        check("0.0".equals(Entry.key("0.0",".")),"reject duplicate point");
+        check("999999999".equals(Entry.key("999999999","9")),"nine whole digits");
+        check("12.".equals(Entry.key("12.3","delete")),"backspace");
+        check("".equals(Entry.key("","delete")),"empty backspace");
         for(String invalid:new String[]{"0","0.00","","-2","20.001","1e3","1000000000","1,000","1.2.3"}) {
             try { Entry.parse(invalid,true); throw new AssertionError("accepted "+invalid); }
             catch(IllegalArgumentException expected) { checks++; }
@@ -26,6 +34,7 @@ public class EntryTest {
         check(!e.pending(),"no alert by default");
         e.lead=15;
         check(e.pending(),"new alert");
+        check(e.reminderTime().equals(LocalDateTime.of(2026,12,31,23,50)),"cross-day preview");
         check(e.trigger()==Instant.parse("2026-12-31T15:50:00Z").toEpochMilli(),"cross year");
         e.lead=1440; e.date=LocalDate.of(2028,3,1);
         check(e.trigger()==Instant.parse("2028-02-28T16:05:00Z").toEpochMilli(),"leap day");

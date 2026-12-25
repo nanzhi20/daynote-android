@@ -1,7 +1,7 @@
 package cn.daynote.daily;
 
 import android.app.*;
-import android.content.Context;
+import android.os.Build;
 import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.*;
@@ -11,9 +11,9 @@ import android.widget.*;
 import static android.view.ViewGroup.LayoutParams.*;
 
 abstract class Ui extends Activity {
-    static final int BG=0xfff4f6fb, INK=0xff172440, SUB=0xff64718a, BLUE=0xff3759c6,
-        SOFT=0xffe9efff, WHITE=Color.WHITE, LINE=0xffedf0f5, GREEN=0xff0b806d,
-        WARM=0xffb75c26, PEACH=0xffffefe3, RED=0xffbc404c;
+    static final int BG=0xfff2ecff, INK=0xff28123f, SUB=0xff705f82, PRIMARY=0xff692bc3,
+        SOFT=0xffe5d5ff, WHITE=0xfffffbff, NAV=0xffece2fe, LINE=0xffeae2f3,
+        GREEN=0xff097449, MINT=0xff9ae8c5, WARM=0xff9e4a1c, RED=0xffb52d48;
     static final int F=MATCH_PARENT,W=WRAP_CONTENT;
     int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     int px(int v) { return v<0?v:dp(v); }
@@ -25,7 +25,7 @@ abstract class Ui extends Activity {
     void tap(View v,Runnable r) {
         v.setOnClickListener(x->r.run());
         v.setFocusable(true);
-        v.setForeground(new RippleDrawable(ColorStateList.valueOf(0x223758c6),null,round(WHITE,14)));
+        v.setForeground(new RippleDrawable(ColorStateList.valueOf(0x22692bc3),null,round(WHITE,14)));
     }
     <T extends View> T add(LinearLayout parent,T v,int width,int height,float weight) {
         parent.addView(v,new LinearLayout.LayoutParams(px(width),px(height),weight)); return v;
@@ -39,7 +39,7 @@ abstract class Ui extends Activity {
     }
     LinearLayout row(LinearLayout p) { return add(p,box(true)); }
     LinearLayout card(LinearLayout p) {
-        LinearLayout b=add(p,box(false)); b.setBackground(round(WHITE,20)); pad(b,15,8); return b;
+        LinearLayout b=add(p,box(false)); b.setBackground(round(WHITE,20)); pad(b,14,7); return b;
     }
     void gap(LinearLayout p,int n) {
         boolean x=p.getOrientation()==LinearLayout.HORIZONTAL;
@@ -60,14 +60,14 @@ abstract class Ui extends Activity {
     }
     TextView button(String name,int bg,int fg,Runnable action) {
         TextView t=label(name,15,fg,true); t.setGravity(Gravity.CENTER); t.setMinHeight(dp(46));
-        pad(t,12,8); t.setBackground(round(bg,14)); tap(t,action); return t;
+        pad(t,12,8); t.setBackground(round(bg,32)); tap(t,action); return t;
     }
     void title(LinearLayout p,String name,String link,Runnable action) {
-        gap(p,13);
+        gap(p,10);
         LinearLayout bar=row(p); bar.setMinimumHeight(dp(46));
-        left(bar,name,17,INK,true);
+        left(bar,name,18,INK,true);
         if(action!=null) {
-            TextView t=button(link,Color.TRANSPARENT,BLUE,action); t.setTextSize(13);
+            TextView t=button(link,Color.TRANSPARENT,PRIMARY,action); t.setTextSize(13);
             pad(t,4,6); add(bar,t,W,W,0);
         }
     }
@@ -85,58 +85,98 @@ abstract class Ui extends Activity {
         t.setAutoSizeTextTypeUniformWithConfiguration(11,max,1,android.util.TypedValue.COMPLEX_UNIT_SP);
     }
 
-    // Hand-drawn landscape on the summary card. All geometry scales with its bounds.
-    static class Sky extends Drawable {
+    void inset(Window window, View content, boolean keyboard) {
+        if(Build.VERSION.SDK_INT<30) return;
+        window.setDecorFitsSystemWindows(false);
+        content.setOnApplyWindowInsetsListener((v,i)->{
+            int types=WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
+            if (keyboard) types|=WindowInsets.Type.ime();
+            Insets a=i.getInsets(types);
+            v.setPadding(a.left,a.top,a.right,a.bottom);
+            return i;
+        });
+    }
+
+    Drawable glyph(int res,int color,int size) {
+        Drawable icon=getDrawable(res).mutate();
+        icon.setTint(color); icon.setBounds(0,0,dp(size),dp(size)); return icon;
+    }
+    void withIcon(TextView text,int id,int color,int size) {
+        text.setCompoundDrawablesRelative(glyph(id,color,size),null,null,null);
+        text.setCompoundDrawablePadding(dp(7));
+    }
+    ImageView icon(LinearLayout p,int id,int color,int size,int inset) {
+        ImageView v=add(p,new ImageView(this),size,size,0);
+        v.setImageResource(id); v.setColorFilter(color); pad(v,inset,inset); return v;
+    }
+    ImageView badge(LinearLayout p,int id,int color,int size) {
+        ImageView v=icon(p,id,0xff4e346c,size,size/4);
+        v.setBackground(round(color,size)); return v;
+    }
+    ImageView tool(LinearLayout p,int id,String description,int color,Runnable action) {
+        ImageView v=icon(p,id,color,46,12);
+        v.setContentDescription(description); tap(v,action); return v;
+    }
+    TextView action(LinearLayout parent,String name,int res,boolean primary,Runnable click) {
+        int color=primary?WHITE:INK;
+        TextView t=add(parent,button(name,primary?PRIMARY:SOFT,color,click),0,W,1);
+        t.setMinHeight(dp(50));
+        withIcon(t,res,color,21);
+        // Center the icon and label together, including on narrow screens.
+        t.addOnLayoutChangeListener((v,l,top,r,b,oldL,oldT,oldR,oldB)->{
+            int space=(int)((r-l-t.getPaint().measureText(name)-dp(28))/2);
+            int padding=Math.max(dp(4),space);
+            if(v.getPaddingLeft()!=padding) v.setPadding(padding,dp(10),padding,dp(10));
+        });
+        return t;
+    }
+    void animateIn(View v) {
+        v.setAlpha(.4f); v.setTranslationY(dp(9));
+        v.animate().alpha(1).translationY(0).setDuration(170).start();
+    }
+
+    static int categoryIcon(String group) {
+        switch(group) {
+            case "餐饮": return R.drawable.ic_meal;
+            case "交通": return R.drawable.ic_train;
+            case "购物": return R.drawable.ic_bag;
+            case "日用": return R.drawable.ic_cube;
+            case "学习": return R.drawable.ic_book;
+            case "娱乐": return R.drawable.ic_game;
+            case "住房": return R.drawable.ic_home;
+            case "医疗": return R.drawable.ic_health;
+            case "奖助学金": return R.drawable.ic_cap;
+            case "更多": case "其他": return R.drawable.ic_more;
+            default: return R.drawable.ic_wallet;
+        }
+    }
+    static int categoryColor(String group) {
+        switch(group) {
+            case "餐饮": return 0xffffe6d6;
+            case "交通": case "住房": case "奖助学金": return 0xffd8e9ff;
+            case "购物": case "娱乐": return 0xffffdfef;
+            case "日用": case "医疗": case "工资": return 0xffd0f3e7;
+            default: return 0xffecdefd;
+        }
+    }
+    static class Petals extends Drawable {
         final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
         final float radius;
-        Sky(float r) { radius=r; }
+        Petals(float radius) { this.radius=radius; }
         public void draw(Canvas c) {
-            RectF b=new RectF(getBounds()); float w=b.width(), h=b.height();
-            Path mask=new Path(); mask.addRoundRect(b,radius,radius,Path.Direction.CW);
-            int save=c.save(); c.clipPath(mask);
-            pen.setShader(new LinearGradient(0,0,w,h,0xff2848ae,0xff5b82df,Shader.TileMode.CLAMP));
-            c.drawRect(b,pen); pen.setShader(null);
-            pen.setColor(0x22ffffff); c.drawCircle(w*.84f,h*.28f,h*.26f,pen);
-            pen.setColor(0xffffda8d); c.drawCircle(w*.84f,h*.28f,h*.16f,pen);
-            Path hill=new Path(); hill.moveTo(w*.40f,h*.57f); hill.quadTo(w*.59f,h*.26f,w*.78f,h*.41f);
-            hill.quadTo(w*.9f,h*.49f,w,h*.26f); hill.lineTo(w,h*.65f); hill.close();
-            pen.setColor(0xff8faaf2); c.drawPath(hill,pen);
-            hill.reset(); hill.moveTo(w*.35f,h*.59f); hill.cubicTo(w*.65f,h*.69f,w*.78f,h*.25f,w,h*.39f);
-            hill.lineTo(w,h*.73f); hill.close(); pen.setColor(0xff456cd2); c.drawPath(hill,pen);
-            pen.setShader(new LinearGradient(w*.42f,0,w*.73f,0,0xff2e4fb6,0x002e4fb6,Shader.TileMode.CLAMP));
-            c.drawRect(b,pen);
-            pen.setShader(new LinearGradient(0,h*.44f,0,h*.69f,0x003353b6,0xff3455b8,Shader.TileMode.CLAMP));
-            c.drawRect(b,pen); pen.setShader(null); c.restoreToCount(save);
+            RectF box=new RectF(getBounds());
+            float x=box.right,y=box.top,h=box.height();
+            Path clip=new Path(); clip.addRoundRect(box,radius,radius,Path.Direction.CW);
+            int save=c.save(); c.clipPath(clip);
+            pen.setShader(new LinearGradient(0,0,x,h,0xffdce4ff,0xffc6ceff,Shader.TileMode.CLAMP));
+            c.drawRect(box,pen); pen.setShader(null);
+            pen.setColor(0x63a379fa); c.drawCircle(x-h*.29f,y-h*.29f,h*.57f,pen);
+            pen.setColor(0x69c782f8); c.drawCircle(x+h*.22f,y+h*.16f,h*.51f,pen);
+            pen.setColor(0x50f0ddff); c.drawCircle(x-h*.24f,y+h*.1f,h*.24f,pen);
+            c.restoreToCount(save);
         }
-        public void setAlpha(int alpha) { pen.setAlpha(alpha); }
+        public void setAlpha(int a) { pen.setAlpha(a); }
         public void setColorFilter(ColorFilter f) { pen.setColorFilter(f); }
         public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-    }
-    static class Symbol extends View {
-        final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-        final int kind;
-        Symbol(Context c,int k,int color) {
-            super(c); kind=k; p.setColor(color); p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(1.85f); p.setStrokeJoin(Paint.Join.ROUND); p.setStrokeCap(Paint.Cap.ROUND);
-        }
-        protected void onDraw(Canvas c) {
-            c.scale(getWidth()/24f,getHeight()/24f);
-            switch(kind) {
-                case 0:
-                    Path path=new Path(); path.moveTo(3,10); path.lineTo(12,3); path.lineTo(21,10);
-                    path.lineTo(21,20); path.lineTo(3,20); path.close(); c.drawPath(path,p);
-                    c.drawLine(10,16,14,16,p); break;
-                case 1:
-                    c.drawRoundRect(3,5,21,20,3,3,p); c.drawRoundRect(14,10,21,15,2,2,p);
-                    c.drawLine(6,5,16,2,p); break;
-                case 2:
-                    c.drawRoundRect(3,5,21,21,3,3,p); c.drawLine(3,10,21,10,p);
-                    c.drawLine(8,3,8,7,p); c.drawLine(16,3,16,7,p);
-                    c.drawLine(8,15,10,15,p); break;
-                default:
-                    c.drawLine(3,7,7,7,p); c.drawCircle(10,7,3,p); c.drawLine(13,7,21,7,p);
-                    c.drawLine(3,17,11,17,p); c.drawCircle(14,17,3,p); c.drawLine(17,17,21,17,p);
-            }
-        }
     }
 }

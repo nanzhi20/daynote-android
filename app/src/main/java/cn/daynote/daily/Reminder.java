@@ -63,7 +63,7 @@ public final class Reminder extends BroadcastReceiver {
         Intent open=new Intent(c,MainActivity.class).setData(key(e)).putExtra("id",e.id)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         Notification n=new Notification.Builder(c,CHANNEL)
-            .setSmallIcon(R.drawable.bell).setColor(0xff395acb)
+            .setSmallIcon(R.drawable.bell).setColor(Ui.PRIMARY)
             .setContentTitle(e.name).setCategory(Notification.CATEGORY_REMINDER)
             .setContentText(e.start().format(DateTimeFormatter.ofPattern("M月d日 HH:mm"))+"  ·  "+e.group)
             .setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE)

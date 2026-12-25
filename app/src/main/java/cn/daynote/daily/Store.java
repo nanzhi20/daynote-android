@@ -37,6 +37,18 @@ final class Store extends SQLiteOpenHelper {
     List<Entry> month(YearMonth m,boolean tasks) {
         return list("day>=? AND day<? AND cents"+(tasks?"=0":"<>0"),m.atDay(1).toString(),m.plusMonths(1).atDay(1).toString());
     }
+    long monthExpense(YearMonth m) {
+        String sql="SELECT COALESCE(-SUM(cents),0) FROM entries WHERE cents<0 AND day>=? AND day<?";
+        try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{m.atDay(1).toString(),m.plusMonths(1).atDay(1).toString()})) {
+            return c.moveToFirst()?c.getLong(0):0;
+        }
+    }
+    Entry nextDayTask(LocalDate today) {
+        String sql="SELECT id FROM entries WHERE cents=0 AND done=0 AND day>? ORDER BY day,clock,id LIMIT 1";
+        try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{today.toString()})) {
+            return c.moveToFirst()?find(c.getLong(0)):null;
+        }
+    }
     Entry find(long id) {
         List<Entry> rows=list("id=?",Long.toString(id));
         return rows.isEmpty()?null:rows.get(0);

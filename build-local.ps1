@@ -20,7 +20,11 @@ $manifest = Get-Content "$src\AndroidManifest.xml" -Encoding UTF8 -Raw
 $manifest = $manifest.Replace('<manifest ', '<manifest package="cn.daynote.daily" ')
 [IO.File]::WriteAllText("$work\AndroidManifest.xml",$manifest)
 Invoke-BuildStep "$bt\aapt2.exe" compile --dir "$src\res" -o "$work\res.zip"
-Invoke-BuildStep "$bt\aapt2.exe" link -o "$work\raw.apk" -I $android --manifest "$work\AndroidManifest.xml" --min-sdk-version 26 --target-sdk-version 37 --version-code 1 --version-name 0.1.0 --java "$work\gen" "$work\res.zip"
+$gradle = Get-Content 'app\build.gradle' -Raw
+$code = [regex]::Match($gradle, 'versionCode\s*=\s*(\d+)').Groups[1].Value
+$version = [regex]::Match($gradle, "versionName\s*=\s*'([^']+)'").Groups[1].Value
+if (!$code -or !$version) { throw 'Missing app version in app/build.gradle' }
+Invoke-BuildStep "$bt\aapt2.exe" link -o "$work\raw.apk" -I $android --manifest "$work\AndroidManifest.xml" --min-sdk-version 26 --target-sdk-version 37 --version-code $code --version-name $version --java "$work\gen" "$work\res.zip"
 $sources = @((Get-ChildItem "$src\java","$work\gen" -Filter *.java -Recurse).FullName)
 Invoke-BuildStep "$jdk\javac.exe" -encoding UTF-8 --release 17 -classpath $android -d "$work\classes" @sources
 Invoke-BuildStep "$jdk\jar.exe" cf "$work\app.jar" -C "$work\classes" .

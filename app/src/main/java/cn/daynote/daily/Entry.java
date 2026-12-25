@@ -33,7 +33,8 @@ final class Entry {
     }
     boolean task() { return cents == 0; }
     LocalDateTime start() { return date.atTime(time); }
-    long trigger() { return start().minusMinutes(lead).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(); }
+    LocalDateTime reminderTime() { return start().minusMinutes(lead); }
+    long trigger() { return reminderTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(); }
     boolean pending() { return task() && !done && lead >= 0 && sent == 0; }
     static long sum(Iterable<Entry> data, boolean income) {
         long total = 0;
@@ -43,6 +44,15 @@ final class Entry {
     int alertIndex() {
         for (int i=0; i<LEADS.length; i++) if (LEADS[i]==lead) return i;
         return -1;
+    }
+    static String key(String amount,String input) {
+        if ("delete".equals(input)) return amount.isEmpty()?"":amount.substring(0,amount.length()-1);
+        if (".".equals(input)) return amount.contains(".")?amount:amount.isEmpty()?"0.":amount+".";
+        if (!input.matches("[0-9]")) return amount;
+        if ("0".equals(amount)) return input;
+        int dot=amount.indexOf('.');
+        if (dot<0 ? amount.length()>=9 : amount.length()-dot>2) return amount;
+        return amount+input;
     }
     static long parse(String input, boolean income) {
         String s = input.trim();

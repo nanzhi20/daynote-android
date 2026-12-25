@@ -1,0 +1,357 @@
+package cn.daynote.daily;
+
+import android.app.*;
+import android.graphics.Color;
+import android.graphics.drawable.*;
+import android.os.Bundle;
+import android.text.*;
+import android.view.*;
+import android.view.inputmethod.EditorInfo;
+import android.widget.*;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.function.Consumer;
+import static cn.daynote.daily.Ui.*;
+import static cn.daynote.daily.Entry.*;
+
+/** The editor owns a draft. Dismissing it never changes the list or a scheduled alarm. */
+final class Editor {
+    private final MainActivity a;
+    private final Entry draft;
+    private final boolean task;
+    private String amount;
+    private TextView amountView, save, date, time, preview, reminder;
+    private EditText title,note;
+    private LinearLayout categories;
+    private final TextView[] modes=new TextView[2];
+    private final Panel panel;
+    private Panel chooser;
+    private boolean replaceAmount;
+    private static final DateTimeFormatter DAY=DateTimeFormatter.ofPattern("M月d日 EEE",Locale.CHINA);
+    private static final DateTimeFormatter ALERT=DateTimeFormatter.ofPattern("M月d日 HH:mm",Locale.CHINA);
+
+    Editor(MainActivity activity,Entry source) {
+        a=activity;
+        task=source.task();
+        draft=source.id==0?source:Store.get(a).find(source.id);
+        amount=task||source.id==0?"":money(Math.abs(source.cents));
+        replaceAmount=!amount.isEmpty();
+        panel=new Panel(task);
+    }
+
+    private final class Panel {
+        final Dialog dialog=new Dialog(a,R.style.DayTheme);
+        final LinearLayout surface=a.box(false), body=a.box(false);
+        final boolean full;
+        Panel(boolean fullscreen) {
+            full=fullscreen;
+            FrameLayout outer=new FrameLayout(a);
+            Window w=dialog.getWindow();
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            w.setDimAmount(full?0f:.32f);
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            outer.setBackgroundColor(full?BG:Color.TRANSPARENT);
+            a.inset(w,outer,true);
+            if(!full) outer.setOnClickListener(v->dialog.cancel());
+            surface.setClickable(true);
+            outer.addView(surface,new FrameLayout.LayoutParams(F,full?F:W,Gravity.BOTTOM));
+            GradientDrawable bg=a.round(full?BG:0xfff6f0ff,0);
+            if(!full) {
+                float r=a.dp(28);
+                bg.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
+            }
+            surface.setBackground(bg);
+            a.pad(surface,16,10);
+            if(!full) {
+                View grip=a.add(surface,new View(a),38,4,0);
+                ((LinearLayout.LayoutParams)grip.getLayoutParams()).gravity=Gravity.CENTER_HORIZONTAL;
+                grip.setBackground(a.round(0xffbcaecb,4)); a.gap(surface,6);
+            }
+            ScrollView list=a.add(surface,new ScrollView(a),F,0,1);
+            list.setVerticalScrollBarEnabled(false); list.addView(body);
+            dialog.setContentView(outer);
+        }
+        void show() {
+            dialog.show();
+            dialog.getWindow().setLayout(F,F);
+            a.animateIn(surface);
+        }
+    }
+    void open() {
+        if(task) schedule(); else bill();
+        panel.show();
+    }
+    private void close() {
+        if(chooser!=null) chooser.dialog.dismiss();
+        panel.dialog.dismiss();
+    }
+    private void delete() {
+        a.confirm("确认删除？",task?"删除日程后，关联提醒也会取消。":"删除后将更新收支汇总。","删除",()->{
+            close(); a.remove(draft);
+        });
+    }
+    private EditText field(LinearLayout parent,String hint,String value,int length) {
+        EditText v=a.add(parent,new EditText(a));
+        v.setSingleLine(true); v.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        v.setBackground(a.round(WHITE,18)); v.setTextSize(16); v.setTextColor(INK);
+        v.setHint(hint); v.setHintTextColor(SUB); a.pad(v,14,15);
+        v.setFilters(new InputFilter[]{new InputFilter.LengthFilter(length)});
+        v.setText(value); v.setSelection(v.length()); return v;
+    }
+    private void footer(String name) {
+        a.gap(panel.surface,9);
+        save=a.add(panel.surface,a.button(name,PRIMARY,WHITE,this::submit));
+        save.setTextSize(17); save.setMinHeight(a.dp(51));
+    }
+    private void pickDate() {
+        new DatePickerDialog(a,(v,y,m,d)->{
+            draft.date=LocalDate.of(y,m+1,d); updateTime();
+        },draft.date.getYear(),draft.date.getMonthValue()-1,draft.date.getDayOfMonth()).show();
+    }
+    private void pickTime() {
+        new TimePickerDialog(a,(v,h,m)->{
+            draft.time=LocalTime.of(h,m); updateTime();
+        },draft.time.getHour(),draft.time.getMinute(),true).show();
+    }
+    private void updateTime() {
+        LocalDate today=LocalDate.now();
+        if(task) date.setText((draft.date.getYear()==today.getYear()?"":draft.date.getYear()+"年")+draft.date.format(DAY));
+        else date.setText(draft.date.equals(today)?"今天":draft.date.format(DateTimeFormatter.ofPattern("M/d")));
+        time.setText(draft.time.toString());
+        if(!task) return;
+        reminder.setText(ALERTS[draft.alertIndex()]);
+        preview.setVisibility(draft.lead<0?View.GONE:View.VISIBLE);
+        if(draft.lead<0) return;
+        boolean past=draft.trigger()<=System.currentTimeMillis();
+        String status=draft.done?"已完成，提醒已暂停":past?"提醒时间已过":draft.reminderTime().format(ALERT)+" 提醒";
+        if(!draft.done&&!past) {
+            if(!Reminder.enabled(a)) status+=" · 通知未开启";
+            else if(!Reminder.exact(a)) status+=" · 可能延迟";
+        }
+        int tint=past&&!draft.done?WARM:PRIMARY;
+        preview.setText(status); preview.setTextColor(tint);
+        a.withIcon(preview,R.drawable.ic_clock,tint,19);
+    }
+    private void choose(String header,String[] options,int selected,Consumer<Integer> onPick) {
+        Panel sheet=new Panel(false); chooser=sheet;
+        LinearLayout box=sheet.body;
+        a.pad(a.text(box,header,20,INK,true),5,12);
+        int[] choice={selected};
+        List<LinearLayout> rows=new ArrayList<>();
+        for(int i=0;i<options.length;i++) {
+            LinearLayout row=a.row(box); a.pad(row,14,12);
+            row.setMinimumHeight(a.dp(50));
+            a.left(row,options[i],16,INK,false);
+            a.add(row,new View(a),20,20,0);
+            rows.add(row);
+        }
+        Runnable refresh=()->{
+            for(int i=0;i<rows.size();i++) {
+                boolean active=i==choice[0]; LinearLayout row=rows.get(i);
+                row.setSelected(active); row.setBackground(a.round(active?SOFT:Color.TRANSPARENT,16));
+                ((TextView)row.getChildAt(0)).setTextColor(active?PRIMARY:INK);
+                GradientDrawable ring=a.round(Color.TRANSPARENT,20);
+                ring.setStroke(a.dp(2),active?PRIMARY:SUB);
+                View radio=row.getChildAt(1);
+                radio.setBackground(ring);
+                radio.setForeground(active?new InsetDrawable(a.round(PRIMARY,20),a.dp(5)):null);
+            }
+        };
+        for(int i=0;i<rows.size();i++) {
+            final int index=i;
+            a.tap(rows.get(i),()->{choice[0]=index;refresh.run();});
+        }
+        refresh.run();
+        a.gap(sheet.surface,10);
+        a.add(sheet.surface,a.button("确定",PRIMARY,WHITE,()->{
+            if(choice[0]>=0) onPick.accept(choice[0]);
+            sheet.dialog.dismiss();
+        }));
+        sheet.show();
+    }
+
+    private void bill() {
+        LinearLayout body=panel.body, top=a.row(body);
+        if(draft.id!=0) a.tool(top,R.drawable.ic_trash,"删除账单",RED,this::delete);
+        else a.gap(top,46);
+        LinearLayout tabs=a.add(top,a.box(true),0,W,1);
+        tabs.setBackground(a.round(0xffeae1f7,26)); a.pad(tabs,3,3);
+        modes[0]=a.add(tabs,a.button("支出",SOFT,INK,()->changeMode(false)),0,37,1);
+        modes[1]=a.add(tabs,a.button("收入",SOFT,INK,()->changeMode(true)),0,37,1);
+        a.tool(top,R.drawable.ic_close,"关闭",INK,this::close);
+        amountView=a.add(body,a.label("",34,INK,true),F,66,0);
+        a.fit(amountView,35); amountView.setContentDescription("金额（元）");
+        amountView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        amountView.setOnLongClickListener(v->{amount=""; replaceAmount=false; showAmount(); return true;});
+        showAmount();
+        categories=a.add(body,a.box(false));
+        a.gap(body,8);
+        LinearLayout meta=a.row(body);
+        meta.setBackground(a.round(WHITE,16)); a.pad(meta,4,0);
+        date=a.add(meta,a.button("",0,INK,this::pickDate),W,W,0);
+        a.pad(date,6,8); date.setTextSize(14); a.withIcon(date,R.drawable.ic_calendar,SUB,17);
+        time=a.add(meta,a.button("",0,INK,this::pickTime),W,W,0);
+        a.pad(time,5,8); time.setTextSize(14);
+        a.gap(meta,4); a.add(meta,new View(a),1,21,0).setBackgroundColor(0xffd1c3e1);
+        LinearLayout noteBox=a.add(meta,a.box(false),0,W,1);
+        note=field(noteBox,"备注",draft.note,200);
+        a.pad(note,9,13); note.setTextSize(15); a.withIcon(note,R.drawable.ic_pencil,SUB,17);
+        note.setOnEditorActionListener((v,action,event)->{note.clearFocus();return false;});
+        updateTime();
+        boolean compact=a.getResources().getConfiguration().screenHeightDp<730;
+        for(String[] keys:new String[][]{{"1","2","3"},{"4","5","6"},{"7","8","9"},{".","0","delete"}}) {
+            a.gap(body,compact?5:8);
+            LinearLayout line=a.row(body);
+            for(String key:keys) {
+                if(line.getChildCount()>0) a.gap(line,8);
+                if(key.equals("delete")) {
+                    ImageView back=a.add(line,new ImageView(a),0,compact?44:51,1);
+                    back.setScaleType(ImageView.ScaleType.CENTER);
+                    back.setImageResource(R.drawable.ic_backspace); back.setContentDescription("退格");
+                    back.setBackground(a.round(WHITE,14)); a.tap(back,()->type(key));
+                    back.setOnLongClickListener(v->{amount="";replaceAmount=false;showAmount();return true;});
+                } else {
+                    TextView number=a.add(line,a.button(key,WHITE,INK,()->type(key)),0,compact?44:51,1);
+                    number.setTextSize(21); a.pad(number,0,4); number.setBackground(a.round(WHITE,14));
+                }
+            }
+        }
+        footer(""); updateCategories();
+    }
+    private void changeMode(boolean income) {
+        if(income==(draft.cents>0)) return;
+        draft.cents=income?1:-1; draft.group=income?IN[0]:OUT[0];
+        updateCategories();
+    }
+    private void showAmount() {
+        amountView.setText(amount.isEmpty()?"¥ 0.00":"¥ "+amount);
+        amountView.setTextColor(amount.isEmpty()?SUB:INK);
+    }
+    private void type(String key) {
+        if(replaceAmount&&!key.equals("delete")) amount="";
+        replaceAmount=false;
+        String updated=Entry.key(amount,key);
+        if(updated.equals(amount) && !key.equals("delete") && !key.equals(".") && !amount.equals("0"))
+            a.toast(amount.contains(".")?"金额最多保留两位小数":"金额最多输入九位整数");
+        amount=updated; showAmount();
+    }
+    private void updateCategories() {
+        boolean income=draft.cents>0;
+        save.setText(draft.id>0?"保存修改":income?"保存收入":"保存支出");
+        for(int i=0;i<2;i++) {
+            boolean selected=(i==1)==income;
+            modes[i].setSelected(selected);
+            modes[i].setBackground(a.round(selected?0xffd8bfff:Color.TRANSPARENT,22));
+            a.pad(modes[i],2,4);
+        }
+        categories.removeAllViews();
+        String[] options=income?IN:OUT;
+        int current=Arrays.asList(options).indexOf(draft.group);
+        LinearLayout row=null;
+        for(int i=0;i<8;i++) {
+            if(i%4==0) row=a.row(categories);
+            LinearLayout cell=a.add(row,a.box(false),0,W,1); cell.setGravity(Gravity.CENTER); a.pad(cell,0,4);
+            boolean more=i==7 && options.length>8;
+            if(!more && i>=options.length) continue;
+            String label=more?(current>=7?draft.group:"更多"):options[i];
+            boolean active=label.equals(draft.group);
+            ImageView badge=a.badge(cell,categoryIcon(label),active?SOFT:categoryColor(label),42);
+            if(active) {
+                GradientDrawable ring=a.round(SOFT,24); ring.setStroke(a.dp(2),PRIMARY);
+                badge.setBackground(ring); badge.setColorFilter(PRIMARY);
+            }
+            a.gap(cell,3);
+            a.text(cell,label,13,active?PRIMARY:INK,active).setGravity(Gravity.CENTER);
+            cell.setSelected(active);
+            a.tap(cell,()->{
+                if(more) choose("支出分类",options,current,i2->{draft.group=options[i2];updateCategories();});
+                else {draft.group=label;updateCategories();}
+            });
+        }
+    }
+
+    private TextView setting(LinearLayout box,int icon,String label,Runnable action) {
+        if(box.getChildCount()>0) a.line(box);
+        LinearLayout r=a.row(box); a.pad(r,0,11);
+        a.badge(r,icon,0xffeee3ff,37); a.gap(r,9);
+        a.add(r,a.label(label,15,INK,true),W,W,0); a.gap(r,6);
+        TextView value=a.left(r,"",15,SUB,true); value.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        a.icon(r,R.drawable.ic_next,SUB,20,1);
+        if(action!=null) a.tap(r,action);
+        return value;
+    }
+    private void schedule() {
+        LinearLayout body=panel.body, top=a.row(body);
+        a.tool(top,R.drawable.ic_close,"关闭",INK,this::close);
+        a.left(top,draft.id==0?"添加日程":"编辑日程",21,INK,true);
+        if(draft.id!=0) a.tool(top,R.drawable.ic_trash,"删除日程",RED,this::delete);
+        a.gap(body,14);
+        title=field(body,"日程标题",draft.name,80); title.setTextSize(22);
+        a.gap(body,14);
+        LinearLayout fields=a.card(body);
+        TextView category=setting(fields,R.drawable.ic_tag,"分类",null);
+        category.setText(draft.group);
+        a.tap((View)category.getParent(),()->choose("日程分类",TYPES,Arrays.asList(TYPES).indexOf(draft.group),
+            i->{draft.group=TYPES[i];category.setText(draft.group);}));
+        date=setting(fields,R.drawable.ic_calendar,"日期",this::pickDate);
+        time=setting(fields,R.drawable.ic_clock,"时间",this::pickTime);
+        a.gap(body,14);
+        LinearLayout alarm=a.card(body);
+        reminder=setting(alarm,R.drawable.ic_alert,"提醒",()->choose("提醒时间",ALERTS,draft.alertIndex(),
+            i->{draft.lead=LEADS[i];updateTime();}));
+        reminder.setTextColor(PRIMARY);
+        preview=a.text(alarm,"",14,PRIMARY,true); a.pad(preview,12,12);
+        preview.setBackground(a.round(0xffefe5ff,14));
+        a.gap(body,14); note=field(body,"备注（选填）",draft.note,200);
+        note.setSingleLine(false); note.setMinLines(2); note.setMaxLines(4);
+        note.setGravity(Gravity.TOP); a.withIcon(note,R.drawable.ic_pencil,SUB,18);
+        updateTime();
+        footer(draft.id==0?"保存日程":"保存修改");
+    }
+    private void submit() {
+        draft.note=note.getText().toString().trim();
+        if(task) {
+            draft.name=title.getText().toString().trim();
+            if(draft.name.isEmpty()) {title.setError("请填写日程标题");title.requestFocus();return;}
+            Entry previous=draft.id==0?null:Store.get(a).find(draft.id);
+            boolean changed=previous==null || previous.lead!=draft.lead || !previous.start().equals(draft.start());
+            draft.sent=changed?0:previous.sent;
+            if(changed && draft.pending() && draft.trigger()<=System.currentTimeMillis()) {
+                updateTime(); a.toast("提醒时间已过，请调整时间或选择不提醒"); return;
+            }
+        } else {
+            try {
+                String value=amount.endsWith(".")?amount+"0":amount;
+                draft.cents=Entry.parse(value,draft.cents>0);
+            } catch(IllegalArgumentException invalid) { a.toast("请输入大于 0 的金额");return; }
+        }
+        close(); a.save(draft);
+    }
+    Bundle state() {
+        if(!panel.dialog.isShowing()) return null;
+        Bundle b=new Bundle();
+        b.putBoolean("task",task); b.putLong("id",draft.id);
+        b.putString("date",draft.date.toString()); b.putString("time",draft.time.toString());
+        b.putString("group",draft.group); b.putInt("lead",draft.lead);
+        b.putString("note",note.getText().toString()); b.putLong("cents",draft.cents);
+        b.putString("name",task?title.getText().toString():""); b.putString("amount",amount);
+        b.putBoolean("replace",replaceAmount);
+        return b;
+    }
+    static Editor restore(MainActivity a,Bundle b) {
+        long id=b.getLong("id");
+        LocalDate day=LocalDate.parse(b.getString("date"));
+        Entry e=id==0?new Entry(day,b.getBoolean("task")):Store.get(a).find(id);
+        if(e==null) return null;
+        Editor editor=new Editor(a,e);
+        Entry d=editor.draft;
+        d.date=day; d.time=LocalTime.parse(b.getString("time")); d.group=b.getString("group");
+        d.lead=b.getInt("lead"); d.note=b.getString("note"); d.cents=b.getLong("cents");
+        d.name=b.getString("name"); editor.amount=b.getString("amount");
+        editor.replaceAmount=b.getBoolean("replace");
+        return editor;
+    }
+    void release() { close(); }
+}
