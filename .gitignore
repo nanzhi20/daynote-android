@@ -1,0 +1,36 @@
+# Android Studio and machine-specific settings
+.gradle/
+.idea/
+.kotlin/
+.local/
+local.properties
+*.iml
+
+# Build output (including the APK and source archive under build/delivery)
+build/
+.cxx/
+.externalNativeBuild/
+captures/
+*.apk
+*.aab
+*.idsig
+*.hprof
+
+# Signing and private configuration
+*.jks
+*.keystore
+*.p12
+keystore.properties
+signing.properties
+.env
+.env.local
+
+# Local databases and backups exported from Daynote
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+Daynote-*.json
+
+# Keep the Gradle wrapper available on a fresh checkout
+!gradle/wrapper/gradle-wrapper.jar

@@ -1,0 +1,20 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace = 'cn.daynote.daily'
+    compileSdk = 37
+    defaultConfig {
+        applicationId = 'cn.daynote.daily'
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 1
+        versionName = '0.1.0'
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    if (rootProject.file('.local/debug.keystore').exists()) {
+        signingConfigs.debug.storeFile = rootProject.file('.local/debug.keystore')
+    }
+}
