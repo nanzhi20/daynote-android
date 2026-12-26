@@ -11,12 +11,21 @@ final class Entry {
     static final String[] IN = {"生活费","工资","奖助学金","兼职","退款","其他"};
     static final String[] TYPES = {"生活","课程","科研","工作","运动","其他"};
     long id, cents, sent;
+    final LocalDate requestedDay;
     LocalDate date;
     LocalTime time;
     String name = "", group = "", note = "";
-    boolean done;
+    boolean done, allDay;
+    String series = "";
+    int repeat, weekdays, anchor;
+    LocalDate until;
+    String clockLabel() { return allDay?"全天":time.toString(); }
+    String alertLabel() {
+        return allDay && lead>=0 ? (lead==1440?"前一天 ":"当天 ")+time : ALERTS[alertIndex()];
+    }
     int lead = -1;
     Entry(LocalDate day, boolean task) {
+        requestedDay=day;
         date = day;
         time = LocalTime.now().withNano(0).withSecond(0);
         if (task) {

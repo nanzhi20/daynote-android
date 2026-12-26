@@ -28,13 +28,26 @@ final class Editor {
     private final Panel panel;
     private Panel chooser;
     private boolean replaceAmount;
+    private final boolean future, single;
+    private TextView repeat, until, allDay;
+    private LinearLayout endBox;
+    private LocalTime timedClock;
+    private int timedLead;
+    private LocalDate initialDay,timedDay;
+    private boolean datePicked;
+    private static final String[] ALL_ALERTS={"不提醒","当天提醒","前一天提醒"};
     private static final DateTimeFormatter DAY=DateTimeFormatter.ofPattern("M月d日 EEE",Locale.CHINA);
     private static final DateTimeFormatter ALERT=DateTimeFormatter.ofPattern("M月d日 HH:mm",Locale.CHINA);
 
-    Editor(MainActivity activity,Entry source) {
+    Editor(MainActivity activity,Entry source,boolean future) {
+        this.future=future;
+        single=!source.series.isEmpty() && !future;
         a=activity;
         task=source.task();
         draft=source.id==0?source:Store.get(a).find(source.id);
+        initialDay=source.requestedDay; timedDay=source.date;
+        timedClock=draft.time; timedLead=draft.lead;
+        if(single) Series.detach(draft);
         amount=task||source.id==0?"":money(Math.abs(source.cents));
         replaceAmount=!amount.isEmpty();
         panel=new Panel(task);
@@ -88,8 +101,8 @@ final class Editor {
         panel.dialog.dismiss();
     }
     private void delete() {
-        a.confirm("确认删除？",task?"删除日程后，关联提醒也会取消。":"删除后将更新收支汇总。","删除",()->{
-            close(); a.remove(draft);
+        a.confirm(future?"删除本次及以后？":"确认删除？",future?"本次及后续日程和提醒将一起删除。":task?"删除日程后，关联提醒也会取消。":"删除后将更新收支汇总。","删除",()->{
+            close(); a.remove(draft,future);
         });
     }
     private EditText field(LinearLayout parent,String hint,String value,int length) {
@@ -107,7 +120,14 @@ final class Editor {
     }
     private void pickDate() {
         new DatePickerDialog(a,(v,y,m,d)->{
-            draft.date=LocalDate.of(y,m+1,d); updateTime();
+            datePicked=true;
+            LocalDate selected=LocalDate.of(y,m+1,d);
+            if(!selected.equals(draft.date)) {
+                draft.anchor=0;
+                if(draft.until!=null && draft.until.isBefore(selected)) draft.until=selected.plusMonths(3);
+                draft.date=selected;
+            }
+            updateTime();
         },draft.date.getYear(),draft.date.getMonthValue()-1,draft.date.getDayOfMonth()).show();
     }
     private void pickTime() {
@@ -121,7 +141,15 @@ final class Editor {
         else date.setText(draft.date.equals(today)?"今天":draft.date.format(DateTimeFormatter.ofPattern("M/d")));
         time.setText(draft.time.toString());
         if(!task) return;
-        reminder.setText(ALERTS[draft.alertIndex()]);
+        allDay.setText(draft.allDay?"开启":"关闭");
+        allDay.setTextColor(draft.allDay?PRIMARY:SUB);
+        ((View)time.getParent()).setVisibility(draft.allDay?View.GONE:View.VISIBLE);
+        if(!single) {
+            repeat.setText(Series.description(draft));
+            endBox.setVisibility(draft.repeat==0?View.GONE:View.VISIBLE);
+            if(draft.until!=null) until.setText(draft.until.toString());
+        }
+        reminder.setText(draft.alertLabel());
         preview.setVisibility(draft.lead<0?View.GONE:View.VISIBLE);
         if(draft.lead<0) return;
         boolean past=draft.trigger()<=System.currentTimeMillis();
@@ -282,6 +310,61 @@ final class Editor {
         if(action!=null) a.tap(r,action);
         return value;
     }
+    private void toggleAllDay() {
+        draft.allDay=!draft.allDay;
+        if(draft.allDay) {
+            timedClock=draft.time; timedLead=draft.lead;
+            draft.time=LocalTime.of(9,0); draft.lead=timedLead<0?-1:0;
+            if(draft.id==0 && !datePicked) draft.date=initialDay;
+        } else {
+            draft.time=timedClock; draft.lead=timedLead;
+            if(draft.id==0 && !datePicked) draft.date=timedDay;
+        }
+        updateTime();
+    }
+    private void chooseReminder() {
+        if(!draft.allDay) {
+            choose("提醒时间",ALERTS,draft.alertIndex(),i->{draft.lead=LEADS[i];updateTime();});
+            return;
+        }
+        choose("全天提醒",ALL_ALERTS,draft.lead<0?0:draft.lead==0?1:2,i->{
+            if(i==0) { draft.lead=-1; updateTime(); return; }
+            new TimePickerDialog(a,(v,h,m)->{
+                draft.lead=i==1?0:1440; draft.time=LocalTime.of(h,m); updateTime();
+            },draft.time.getHour(),draft.time.getMinute(),true).show();
+        });
+    }
+    private void chooseRepeat() {
+        choose("重复规则",Series.LABELS,draft.repeat,i->{
+            if(i!=Series.CUSTOM) { setRepeat(i,0);return; }
+            boolean[] selected=new boolean[7];
+            int mask=draft.weekdays==0?Series.bit(draft.date):draft.weekdays;
+            String[] items=new String[7];
+            for(int n=0;n<7;n++) { items[n]="星期"+Series.DAYS[n]; selected[n]=(mask&(1<<n))!=0; }
+            new AlertDialog.Builder(a).setTitle("每周重复").setMultiChoiceItems(items,selected,
+                (d,which,on)->selected[which]=on).setNegativeButton("取消",null).setPositiveButton("确定",(d,which)->{
+                    int days=0;
+                    for(int n=0;n<7;n++) if(selected[n]) days|=1<<n;
+                    if(days==0) { a.toast("请至少选择一个星期");return; }
+                    setRepeat(i,days);
+                }).show();
+        });
+    }
+    private void setRepeat(int rule,int weekdays) {
+        if(rule!=draft.repeat) draft.anchor=0;
+        draft.repeat=rule; draft.weekdays=weekdays;
+        if(rule==0) Series.detach(draft);
+        else if(draft.until==null) draft.until=draft.date.plusMonths(3);
+        updateTime();
+    }
+    private void pickEnd() {
+        LocalDate d=draft.until;
+        DatePickerDialog picker=new DatePickerDialog(a,(v,y,m,day)->{
+            draft.until=LocalDate.of(y,m+1,day); updateTime();
+        },d.getYear(),d.getMonthValue()-1,d.getDayOfMonth());
+        picker.getDatePicker().setMinDate(draft.date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
+        picker.show();
+    }
     private void schedule() {
         LinearLayout body=panel.body, top=a.row(body);
         a.tool(top,R.drawable.ic_close,"关闭",INK,this::close);
@@ -296,11 +379,20 @@ final class Editor {
         a.tap((View)category.getParent(),()->choose("日程分类",TYPES,Arrays.asList(TYPES).indexOf(draft.group),
             i->{draft.group=TYPES[i];category.setText(draft.group);}));
         date=setting(fields,R.drawable.ic_calendar,"日期",this::pickDate);
+        allDay=setting(fields,R.drawable.ic_sun,"全天",this::toggleAllDay);
         time=setting(fields,R.drawable.ic_clock,"时间",this::pickTime);
+        if(!single) {
+            repeat=setting(fields,R.drawable.ic_repeat,"重复",this::chooseRepeat);
+            endBox=a.add(fields,a.box(false));
+            until=setting(endBox,R.drawable.ic_calendar,"截止日期",this::pickEnd);
+        }
+        if(single || future) {
+            TextView scope=a.text(body,single?"仅修改本次，其他日期不受影响":"修改本次及以后，之前的记录不变",13,SUB,false);
+            a.pad(scope,9,7);
+        }
         a.gap(body,14);
         LinearLayout alarm=a.card(body);
-        reminder=setting(alarm,R.drawable.ic_alert,"提醒",()->choose("提醒时间",ALERTS,draft.alertIndex(),
-            i->{draft.lead=LEADS[i];updateTime();}));
+        reminder=setting(alarm,R.drawable.ic_alert,"提醒",this::chooseReminder);
         reminder.setTextColor(PRIMARY);
         preview=a.text(alarm,"",14,PRIMARY,true); a.pad(preview,12,12);
         preview.setBackground(a.round(0xffefe5ff,14));
@@ -316,6 +408,13 @@ final class Editor {
             draft.name=title.getText().toString().trim();
             if(draft.name.isEmpty()) {title.setError("请填写日程标题");title.requestFocus();return;}
             Entry previous=draft.id==0?null:Store.get(a).find(draft.id);
+            try {
+                LocalDate first=Series.dates(draft).get(0);
+                if(!first.equals(draft.date)) {
+                    draft.date=first; updateTime();
+                    a.toast("已对齐到第一个符合规则的日期，请确认后再次保存"); return;
+                }
+            } catch(IllegalArgumentException ex) { a.toast(ex.getMessage());return; }
             boolean changed=previous==null || previous.lead!=draft.lead || !previous.start().equals(draft.start());
             draft.sent=changed?0:previous.sent;
             if(changed && draft.pending() && draft.trigger()<=System.currentTimeMillis()) {
@@ -327,7 +426,12 @@ final class Editor {
                 draft.cents=Entry.parse(value,draft.cents>0);
             } catch(IllegalArgumentException invalid) { a.toast("请输入大于 0 的金额");return; }
         }
-        close(); a.save(draft);
+        if(future) {
+            a.confirm("更新本次及以后？",draft.repeat==0?"将只保留本次，移除之后的重复日程。":"按照当前设置更新本次及后续日程。调整重复规则或日期会重新生成后续安排。","确认更新",this::commit);
+        } else commit();
+    }
+    private void commit() {
+        close(); a.save(draft,future);
     }
     Bundle state() {
         if(!panel.dialog.isShowing()) return null;
@@ -338,6 +442,12 @@ final class Editor {
         b.putString("note",note.getText().toString()); b.putLong("cents",draft.cents);
         b.putString("name",task?title.getText().toString():""); b.putString("amount",amount);
         b.putBoolean("replace",replaceAmount);
+        b.putString("timedDay",timedDay.toString());
+        b.putString("initialDay",initialDay.toString()); b.putBoolean("datePicked",datePicked);
+        b.putBoolean("future",future); b.putBoolean("allDay",draft.allDay);
+        b.putInt("repeat",draft.repeat); b.putInt("weekdays",draft.weekdays); b.putInt("anchor",draft.anchor);
+        b.putString("until",draft.until==null?null:draft.until.toString());
+        b.putString("timedClock",timedClock.toString()); b.putInt("timedLead",timedLead);
         return b;
     }
     static Editor restore(MainActivity a,Bundle b) {
@@ -345,12 +455,17 @@ final class Editor {
         LocalDate day=LocalDate.parse(b.getString("date"));
         Entry e=id==0?new Entry(day,b.getBoolean("task")):Store.get(a).find(id);
         if(e==null) return null;
-        Editor editor=new Editor(a,e);
+        Editor editor=new Editor(a,e,b.getBoolean("future"));
         Entry d=editor.draft;
         d.date=day; d.time=LocalTime.parse(b.getString("time")); d.group=b.getString("group");
         d.lead=b.getInt("lead"); d.note=b.getString("note"); d.cents=b.getLong("cents");
         d.name=b.getString("name"); editor.amount=b.getString("amount");
         editor.replaceAmount=b.getBoolean("replace");
+        editor.timedDay=LocalDate.parse(b.getString("timedDay"));
+        editor.initialDay=LocalDate.parse(b.getString("initialDay")); editor.datePicked=b.getBoolean("datePicked");
+        d.allDay=b.getBoolean("allDay"); d.repeat=b.getInt("repeat"); d.weekdays=b.getInt("weekdays");
+        d.anchor=b.getInt("anchor"); d.until=b.getString("until")==null?null:LocalDate.parse(b.getString("until"));
+        editor.timedClock=LocalTime.parse(b.getString("timedClock")); editor.timedLead=b.getInt("timedLead");
         return editor;
     }
     void release() { close(); }

@@ -20,7 +20,11 @@ public final class MainActivity extends Ui {
     private static final String[] TABS={"今天","账本","日程","设置"};
     private static final DateTimeFormatter DAY=DateTimeFormatter.ofPattern("M月d日  EEE",Locale.CHINA);
     private static final DateTimeFormatter MONTH=DateTimeFormatter.ofPattern("yyyy年M月",Locale.CHINA);
-    private int tab,filter;
+    private int tab,filter,queryFilter;
+    private Runnable removeBackHandler;
+    private boolean agenda,stats;
+    private BillQuery query;
+    private int billLimit=60, agendaDays=30;
     private LocalDate day=LocalDate.now();
     private YearMonth month=YearMonth.now();
     private LinearLayout page,nav,quick;
@@ -61,6 +65,10 @@ public final class MainActivity extends Ui {
         if(state!=null) {
             tab=state.getInt("tab"); day=LocalDate.parse(state.getString("day"));
             month=YearMonth.parse(state.getString("month")); filter=state.getInt("filter");
+            queryFilter=state.getInt("queryFilter");
+            agenda=state.getBoolean("agenda"); stats=state.getBoolean("stats");
+            agendaDays=state.getInt("days",30); billLimit=state.getInt("limit",60);
+            if(state.containsKey("query")) query=new BillQuery(state.getBundle("query"));
             Bundle draft=state.getBundle("draft");
             if(draft!=null) {
                 editor=Editor.restore(this,draft);
@@ -71,15 +79,20 @@ public final class MainActivity extends Ui {
     @Override protected void onSaveInstanceState(Bundle b) {
         super.onSaveInstanceState(b); b.putInt("tab",tab); b.putString("day",day.toString());
         b.putString("month",month.toString()); b.putInt("filter",filter);
+        b.putInt("queryFilter",queryFilter);
+        b.putBoolean("agenda",agenda); b.putBoolean("stats",stats);
+        b.putInt("days",agendaDays); b.putInt("limit",billLimit);
+        if(query!=null) b.putBundle("query",query.state());
         if(editor!=null) b.putBundle("draft",editor.state());
     }
     @Override protected void onDestroy() {
+        if(removeBackHandler!=null) removeBackHandler.run();
         if(editor!=null) editor.release();
         super.onDestroy();
     }
     private void openTarget(Intent i) {
         Entry e=store.find(i.getLongExtra("id",-1));
-        if(e!=null && e.task()) { tab=2; day=e.date; }
+        if(e!=null && e.task()) { tab=2; day=e.date; agenda=false; }
     }
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); openTarget(i); render(false); }
     @Override protected void onResume() {
@@ -89,8 +102,23 @@ public final class MainActivity extends Ui {
     @Override protected void onPause() { clock.removeCallbacks(tick); super.onPause(); }
     private void go(int index) {
         boolean changed=tab!=index;
+        if(index==1 && !changed) { stats=false; query=null; }
         tab=index; render(false);
         if(changed) animateIn(page);
+    }
+    private void returnToLedger() {
+        stats=false;query=null;render(false);
+    }
+    @Override public void onBackPressed() {
+        if(tab==1 && (stats || query!=null)) returnToLedger();
+        else super.onBackPressed();
+    }
+    @android.annotation.TargetApi(33)
+    private Runnable registerBack() {
+        android.window.OnBackInvokedCallback callback=this::returnToLedger;
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,callback);
+        return ()->getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(callback);
     }
     private void render(boolean preserve) {
         int y=preserve?scroll.getScrollY():0;
@@ -104,14 +132,33 @@ public final class MainActivity extends Ui {
         }
         LocalDate today=LocalDate.now();
         LinearLayout top=row(page);
-        left(top,TABS[tab],27,INK,true);
+        boolean details=tab==1 && (stats || query!=null);
+        if(Build.VERSION.SDK_INT>=33) {
+            if(details && removeBackHandler==null) removeBackHandler=registerBack();
+            if(!details && removeBackHandler!=null) { removeBackHandler.run(); removeBackHandler=null; }
+        }
+        left(top,details?(stats?"消费统计":"搜索结果"):TABS[tab],details?23:27,INK,true);
         if(tab==0) {
             ImageView bell=tool(top,R.drawable.ic_alert,"提醒设置",INK,()->go(3));
             bell.setBackground(round(0xffebe0ff,25));
             text(page,today.format(DAY),14,SUB,false);
         } else if(tab==1||tab==2) {
             boolean task=tab==2;
-            add(top,button(task?"＋ 添加日程":"＋ 记一笔",task?PRIMARY:SOFT,task?WHITE:INK,()->create(task)),W,W,0);
+            if(task) {
+                TextView mode=add(top,button(agenda?"月历":"列表",SOFT,INK,()->{
+                    agenda=!agenda; agendaDays=30;render(false);
+                }),W,W,0);
+                pad(mode,12,7);gap(top,7);
+            } else if(details) {
+                if(!stats) {
+                    add(top,button("筛选",SOFT,INK,this::search),W,W,0);gap(top,7);
+                }
+                add(top,button("返回账本",PRIMARY,WHITE,this::returnToLedger),W,W,0);
+            } else {
+                add(top,button("统计",SOFT,INK,()->{stats=true;render(false);}),W,W,0);
+                gap(top,6);
+            }
+            if(!details) add(top,button(task?"＋ 添加日程":"＋ 记一笔",task?PRIMARY:SOFT,task?WHITE:INK,()->create(task)),W,W,0);
         }
         gap(page,15);
         switch(tab) {
@@ -134,11 +181,11 @@ public final class MainActivity extends Ui {
         summary(todayBills,true);
         gap(page,14);
         LinearLayout events=card(page);
-        section(events,"今日日程","日历",()->{day=today;go(2);});
+        section(events,"今日日程","日历",()->{day=today;agenda=false;go(2);});
         taskRows(events,tasks,true);
         gap(page,14);
         LinearLayout ledger=card(page);
-        section(ledger,"今日收支","全部",()->{month=YearMonth.now();filter=0;go(1);});
+        section(ledger,"今日收支","全部",()->{month=YearMonth.now();filter=0;stats=false;query=null;go(1);});
         Collections.reverse(todayBills);
         billRows(ledger,todayBills);
     }
@@ -153,18 +200,17 @@ public final class MainActivity extends Ui {
         long other=home?store.monthExpense(YearMonth.now()):in-out;
         LinearLayout hero=row(page); hero.setBackground(new Petals(dp(20))); pad(hero,6,18);
         String prefix=home?"¥ ":"";
-        stat(hero,home?"今日支出":"支出",prefix+display(out),out);
-        stat(hero,home?"今日收入":"收入",prefix+display(in),in);
-        stat(hero,home?"本月支出":"结余",prefix+display(other),other);
+        stat(hero,home?"今日支出":"支出",prefix+display(out));
+        stat(hero,home?"今日收入":"收入",prefix+display(in));
+        stat(hero,home?"本月支出":"结余",prefix+display(other));
     }
-    private void stat(LinearLayout p,String name,String amount,long value) {
+    private void stat(LinearLayout p,String name,String amount) {
         if(p.getChildCount()>0) add(p,new View(this),1,37,0).setBackgroundColor(0x308263bf);
         LinearLayout part=add(p,box(false),0,W,1); pad(part,3,1);
         TextView t=text(part,name,14,INK,false); t.setGravity(Gravity.CENTER);
         gap(part,6);
         TextView v=add(part,label(amount,18,INK,true),F,26,0);
         v.setGravity(Gravity.CENTER); fit(v,18); v.setEllipsize(TextUtils.TruncateAt.END);
-        tap(part,()->toast(name+"  ¥ "+display(value)));
     }
     private void switchMonth(LinearLayout parent,boolean calendar,YearMonth m) {
         LinearLayout bar=row(parent); bar.setBackground(round(WHITE,28));
@@ -181,25 +227,51 @@ public final class MainActivity extends Ui {
         });
     }
     private void ledger() {
-        switchMonth(page,false,month);
-        gap(page,12);
-        List<Entry> bills=store.month(month,false);
+        List<Entry> bills;
+        if(query==null) {
+            switchMonth(page,false,month);
+            gap(page,12);
+            bills=store.month(month,false);
+            if(stats) {
+                new Insights(month,LocalDate.now(),bills,store.month(month.minusMonths(1),false)).show(this,page);
+                return;
+            }
+            summary(bills,false);
+            gap(page,12);
+            TextView search=add(page,button("搜索备注  ·  分类  ·  日期  ·  金额",WHITE,SUB,this::search),F,44,0);
+            search.setGravity(Gravity.CENTER_VERTICAL);search.setTextSize(14);
+            withIcon(search,R.drawable.ic_search,SUB,20);
+            search.setContentDescription("搜索账单");
+            if(filter!=0) bills.removeIf(e->filter==1?e.cents>0:e.cents<0);
+        } else {
+            bills=query.results(store,queryFilter);
+            TextView criteria=text(page,query.summary()+"  ·  "+bills.size()+" 笔",14,SUB,false);
+            criteria.setMaxLines(3);criteria.setEllipsize(TextUtils.TruncateAt.END);
+            gap(page,10);summary(bills,false);
+        }
         Collections.reverse(bills);
-        summary(bills,false);
         gap(page,12);
+        int active=query==null?filter:queryFilter;
         LinearLayout filters=row(page);
         String[] choices={"全部","支出","收入"};
         for(int i=0;i<3;i++) {
             final int idx=i;
             if(i>0) gap(filters,8);
-            TextView chip=add(filters,button(choices[i],filter==i?PRIMARY:SOFT,filter==i?WHITE:INK,()->{
-                filter=idx;render(false);
+            TextView chip=add(filters,button(choices[i],active==i?PRIMARY:SOFT,active==i?WHITE:INK,()->{
+                if(query==null) filter=idx; else queryFilter=idx;
+                billLimit=60;render(false);
             }),0,42,1);
-            chip.setSelected(i==filter);
+            chip.setSelected(i==active);
             chip.setContentDescription("筛选"+choices[i]);
         }
-        if(filter!=0) bills.removeIf(e->filter==1?e.cents>0:e.cents<0);
-        if(bills.isEmpty()) { gap(page,12); billRows(card(page),bills); return; }
+        if(bills.isEmpty()) {
+            gap(page,12);
+            if(query==null && filter==0) billRows(card(page),bills);
+            else empty(card(page),"没有符合条件的账单",null);
+            return;
+        }
+        int count=bills.size();
+        if(count>billLimit) bills=bills.subList(0,billLimit);
         int i=0;
         while(i<bills.size()) {
             LocalDate date=bills.get(i).date;
@@ -207,10 +279,17 @@ public final class MainActivity extends Ui {
             while(j<bills.size() && bills.get(j).date.equals(date)) j++;
             gap(page,13);
             LinearLayout group=card(page);
-            TextView heading=text(group,date.equals(LocalDate.now())?date.format(DateTimeFormatter.ofPattern("M月d日"))+"  今天":date.format(DAY),16,INK,true);
+            TextView heading=text(group,query!=null?date.toString():date.equals(LocalDate.now())?date.format(DateTimeFormatter.ofPattern("M月d日"))+"  今天":date.format(DAY),16,INK,true);
             pad(heading,0,6);
             billRows(group,bills.subList(i,j)); i=j;
         }
+        if(count>billLimit) {
+            gap(page,12);
+            add(page,button("加载更多  ·  剩余 "+(count-billLimit)+" 笔",SOFT,INK,()->{billLimit+=60;render(true);}));
+        }
+    }
+    private void search() {
+        BillQuery.open(this,query,q->{query=q;queryFilter=0;billLimit=60;render(false);});
     }
     private void billRows(LinearLayout c,List<Entry> entries) {
         if(entries.isEmpty()) empty(c,"还没有记录，点这里记一笔",()->create(false));
@@ -232,7 +311,27 @@ public final class MainActivity extends Ui {
             tap(r,()->edit(e));
         }
     }
+    private void agenda(LocalDate today) {
+        LocalDate end=day.plusDays(agendaDays-1);
+        title(page,day+" 起","回到今天",()->{day=LocalDate.now();agendaDays=30;render(false);});
+        List<Entry> rows=store.list("cents=0 AND day BETWEEN ? AND ?",day.toString(),end.toString());
+        if(rows.isEmpty()) empty(card(page),"到 "+end+" 暂无日程",null);
+        for(int i=0;i<rows.size();) {
+            LocalDate d=rows.get(i).date;
+            int j=i+1;
+            while(j<rows.size() && rows.get(j).date.equals(d)) j++;
+            LinearLayout group=card(page);
+            String prefix=d.equals(today)?"今天  ":d.equals(today.plusDays(1))?"明天  ":"";
+            TextView date=text(group,prefix+d.format(DAY),15,PRIMARY,true);pad(date,0,7);
+            tap(date,()->{day=d;agenda=false;render(false);});
+            taskRows(group,rows.subList(i,j),false);gap(page,12);
+            i=j;
+        }
+        gap(page,8);
+        add(page,button("再看 30 天",SOFT,INK,()->{agendaDays+=30;render(true);}));
+    }
     private void schedule(LocalDate today) {
+        if(agenda) {agenda(today);return;}
         YearMonth m=YearMonth.from(day);
         List<Entry> tasks=store.month(m,true);
         Set<LocalDate> marked=new HashSet<>();
@@ -270,7 +369,7 @@ public final class MainActivity extends Ui {
             if(next==null) empty(c,"这天还没有安排，点这里添加",()->create(true));
             else {
                 text(c,"今天暂无安排  ·  下一项",13,SUB,false);
-                TextView t=text(c,next.date.format(DAY)+"  "+next.time+"  "+next.name,15,PRIMARY,true);
+                TextView t=text(c,next.date.format(DAY)+"  "+next.clockLabel()+"  "+next.name,15,PRIMARY,true);
                 pad(t,0,14); tap(t,()->{day=next.date;go(2);});
             }
         }
@@ -288,13 +387,16 @@ public final class MainActivity extends Ui {
             });
             LinearLayout col=add(r,box(false),0,W,1); pad(col,0,14);
             LinearLayout info=row(col); int color=e.done?SUB:INK;
-            add(info,label(e.time.toString(),16,color,true),W,W,0); gap(info,15);
+            add(info,label(e.clockLabel(),16,color,true),W,W,0); gap(info,15);
             TextView title=left(info,e.name,16,color,true);
             title.setMaxLines(2); title.setEllipsize(TextUtils.TruncateAt.END);
             if(e.done) title.setPaintFlags(title.getPaintFlags()|Paint.STRIKE_THRU_TEXT_FLAG);
+            if(e.repeat!=0) {
+                gap(col,4); text(col,Series.description(e)+"重复",12,SUB,false);
+            }
             if(!e.done && e.lead>=0) {
                 boolean expired=e.trigger()<=System.currentTimeMillis();
-                String status=e.sent>0?"已通知":!enabled?"通知未开启":expired?"提醒时间已过":ALERTS[e.alertIndex()]+(exact?"":" · 可能延迟");
+                String status=e.sent>0?"已通知":!enabled?"通知未开启":expired?"提醒时间已过":e.alertLabel()+(exact?"":" · 可能延迟");
                 int tint=e.sent==0&&(!enabled||!exact||expired)?WARM:SUB;
                 gap(col,6); withIcon(text(col,status,13,tint,false),R.drawable.ic_alert,tint,16);
             }
@@ -326,27 +428,51 @@ public final class MainActivity extends Ui {
 
     private Editor editor;
     private void edit(Entry entry) {
-        editor=new Editor(this,entry);
+        if(entry.series.isEmpty()) edit(entry,false);
+        else new android.app.AlertDialog.Builder(this).setTitle("编辑重复日程")
+            .setItems(new String[]{"仅本次","本次及以后"},(d,i)->edit(entry,i==1))
+            .setNegativeButton("取消",null).show();
+    }
+    private void edit(Entry entry,boolean future) {
+        editor=new Editor(this,entry,future);
         editor.open();
     }
-    void remove(Entry entry) {
-        store.delete(entry);
-        if(entry.task()) Reminder.cancel(this,entry);
+    private void clearOld(List<Entry> rows) {
+        for(Entry row:rows) if(row.sent>0)
+            getSystemService(android.app.NotificationManager.class).cancel("event"+row.id,1);
+    }
+    void remove(Entry entry) { remove(entry,false); }
+    void remove(Entry entry,boolean future) {
+        Entry old=store.find(entry.id);
+        if(old==null) return;
+        if(future) clearOld(store.changeSeries(old,null));
+        else store.delete(old);
+        if(old.task()) {
+            Reminder.cancel(this,old);
+            Reminder.next(this,old.series);
+        }
         render(true);
     }
-    void save(Entry entry) {
-        boolean fresh=entry.id==0;
-        store.save(entry);
+    void save(Entry entry) { save(entry,false); }
+    void save(Entry entry,boolean future) {
+        Entry old=entry.id==0?null:store.find(entry.id);
+        if(future || entry.repeat!=0) clearOld(store.changeSeries(old,entry));
+        else store.save(entry);
         if(entry.task()) {
-            if(!fresh) Reminder.cancel(this,entry);
+            if(old!=null) {
+                Reminder.cancel(this,old);
+                if(!old.series.equals(entry.series)) Reminder.next(this,old.series);
+            }
             Reminder.plan(this,entry); day=entry.date;
             if(tab==0 && !day.equals(LocalDate.now())) tab=2;
         } else {
-            month=YearMonth.from(entry.date); filter=0;
-            if(tab==0 && !entry.date.equals(LocalDate.now())) tab=1;
+            if(query==null || tab!=1) {
+                month=YearMonth.from(entry.date); filter=0;
+                if(tab==0 && !entry.date.equals(LocalDate.now())) { tab=1;query=null;stats=false; }
+            }
         }
         render(false);
-        if(entry.pending() && entry.trigger()>System.currentTimeMillis()) requestReminder();
+        if(entry.lead>=0 && (entry.repeat!=0 || entry.pending() && entry.trigger()>System.currentTimeMillis())) requestReminder();
         else toast("已保存");
     }
     private void requestReminder() {

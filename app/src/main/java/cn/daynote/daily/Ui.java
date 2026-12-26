@@ -75,7 +75,12 @@ abstract class Ui extends Activity {
         TextView t=text(p,s,14,SUB,false);
         t.setGravity(Gravity.CENTER); pad(t,3,21); if(action!=null) tap(t,action);
     }
-    void toast(String s) { Toast.makeText(this,s,Toast.LENGTH_SHORT).show(); }
+    private Toast currentToast;
+    void toast(String s) {
+        if(currentToast!=null) currentToast.cancel();
+        currentToast=Toast.makeText(this,s,Toast.LENGTH_SHORT);
+        currentToast.show();
+    }
     void confirm(String title,String body,String action,Runnable run) {
         new AlertDialog.Builder(this).setTitle(title).setMessage(body).setNegativeButton("取消",null)
             .setPositiveButton(action,(d,i)->run.run()).show();
