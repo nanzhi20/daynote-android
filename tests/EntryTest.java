@@ -47,6 +47,28 @@ public class EntryTest {
         for(int i=0;i<Entry.LEADS.length;i++) {
             e.lead=Entry.LEADS[i]; check(e.alertIndex()==i,"lead "+i);
         }
+        Entry series=new Entry(LocalDate.of(2028,3,1),true);
+        series.time=LocalTime.of(0,5);
+        for(int bits=0; bits<=Entry.TIMED_MASK; bits+=2) {
+            series.select(bits);
+            check(series.mask()==bits,"round trip "+bits);
+            long cursor=0;
+            int count=0;
+            while((cursor=series.nextAfter(cursor))!=Long.MAX_VALUE) {
+                if(++count>7) throw new AssertionError("non-advancing reminder");
+            }
+            check(count==Integer.bitCount(bits),"every selected time exactly once "+bits);
+        }
+        series.allDay=true;
+        series.select(Entry.ALL_DAY_MASK);
+        long first=series.nextAfter(0);
+        check(first==Instant.parse("2028-02-28T16:05:00Z").toEpochMilli(),"day before");
+        series.sent=first;
+        check(series.nextAfter(0)==series.triggerAt(1),"on the day");
+        series.sent=series.triggerAt(1);
+        check(!series.pending(),"all alerts delivered");
+        try { series.select(1<<3); throw new AssertionError("invalid all-day selection"); }
+        catch(IllegalArgumentException expected) {checks++;}
         Entry a=new Entry(date,false),b=new Entry(date,false),c=new Entry(date,false);
         a.cents=-199; b.cents=-201; c.cents=511;
         List<Entry> all=Arrays.asList(a,b,c,e);

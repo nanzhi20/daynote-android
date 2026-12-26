@@ -13,14 +13,20 @@ final class Store extends SQLiteOpenHelper {
         if (instance == null) instance = new Store(c.getApplicationContext());
         return instance;
     }
-    private Store(Context c) { super(c,"daynote.db",null,2); }
+    private Store(Context c) { super(c,"daynote.db",null,3); }
     public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE entries (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, clock TEXT NOT NULL, cents INTEGER NOT NULL, title TEXT NOT NULL, category TEXT NOT NULL, note TEXT NOT NULL, lead_min INTEGER NOT NULL, done INTEGER NOT NULL, sent INTEGER NOT NULL)");
         db.execSQL("CREATE INDEX by_date ON entries(day,clock)");
         addScheduleFields(db);
+        addPersonalSettings(db);
     }
     public void onUpgrade(SQLiteDatabase db,int old,int next) {
         if(old<2) addScheduleFields(db);
+        if(old<3 && next>=3) addPersonalSettings(db);
+    }
+    private static void addPersonalSettings(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE entries ADD COLUMN extra_leads INTEGER NOT NULL DEFAULT 0");
+        Accounts.create(db);
     }
     static void addScheduleFields(SQLiteDatabase db) {
         db.execSQL("ALTER TABLE entries ADD COLUMN all_day INTEGER NOT NULL DEFAULT 0");
@@ -41,7 +47,7 @@ final class Store extends SQLiteOpenHelper {
                 e.note=c.getString(6); e.lead=c.getInt(7); e.done=c.getInt(8)!=0; e.sent=c.getLong(9);
                 e.allDay=c.getInt(10)!=0; e.series=c.getString(11); e.repeat=c.getInt(12);
                 e.weekdays=c.getInt(13); e.until=c.isNull(14)?null:LocalDate.parse(c.getString(14));
-                e.anchor=c.getInt(15);
+                e.anchor=c.getInt(15); e.extraLeads=c.getInt(16);
                 result.add(e);
             }
         }
@@ -73,7 +79,7 @@ final class Store extends SQLiteOpenHelper {
         v.put("lead_min",e.lead); v.put("done",e.done); v.put("sent",e.sent);
         v.put("all_day",e.allDay); v.put("series",e.series); v.put("repeat_type",e.repeat);
         v.put("weekdays",e.weekdays); v.put("until_day",e.until==null?null:e.until.toString());
-        v.put("anchor",e.anchor);
+        v.put("anchor",e.anchor); v.put("extra_leads",e.extraLeads);
         if (e.id==0) e.id=getWritableDatabase().insertOrThrow("entries",null,v);
         else getWritableDatabase().update("entries",v,"id=?",new String[]{Long.toString(e.id)});
     }
@@ -117,20 +123,38 @@ final class Store extends SQLiteOpenHelper {
             return new ArrayList<>(existing.values());
         } finally { db.endTransaction(); }
     }
+    Accounts accounts() { return Accounts.read(getReadableDatabase()); }
     String exportData() throws JSONException {
+        SQLiteDatabase db=getReadableDatabase();
+        db.beginTransactionNonExclusive();
+        try {
+            String text=encode();
+            db.setTransactionSuccessful();
+            return text;
+        } finally { db.endTransaction(); }
+    }
+    private String encode() throws JSONException {
         JSONArray rows = new JSONArray();
         for (Entry e:list(null)) {
             rows.put(new JSONObject().put("date",e.date.toString()).put("time",e.time.toString()).put("cents",e.cents)
-                .put("name",e.name).put("group",e.group).put("note",e.note).put("lead",e.lead)
+                .put("name",e.name).put("group",e.group).put("note",e.note).put("lead",e.lead).put("mask",e.mask())
                 .put("done",e.done).put("sent",e.sent).put("allDay",e.allDay)
                 .put("series",e.series).put("repeat",e.repeat).put("weekdays",e.weekdays)
                 .put("anchor",e.anchor).put("until",e.until==null?"":e.until.toString()));
         }
-        return new JSONObject().put("format","daynote-2").put("entries",rows).toString();
+        JSONObject root=new JSONObject().put("format","daynote-3").put("entries",rows);
+        accounts().exportTo(root);
+        return root.toString();
     }
-    static List<Entry> decode(String text) throws JSONException {
+    static final class Backup {
+        final List<Entry> rows;
+        final Accounts book;
+        Backup(List<Entry> entries,Accounts accounts) { rows=entries;book=accounts; }
+    }
+    static Backup decode(String text) throws JSONException {
         JSONObject root = new JSONObject(text);
-        boolean current="daynote-2".equals(root.getString("format"));
+        boolean modern="daynote-3".equals(root.getString("format"));
+        boolean current=modern || "daynote-2".equals(root.getString("format"));
         if (!current && !"daynote-1".equals(root.getString("format"))) throw new JSONException("format");
         Map<String,Set<LocalDate>> groups=new HashMap<>();
         JSONArray rows = root.getJSONArray("entries");
@@ -164,16 +188,25 @@ final class Store extends SQLiteOpenHelper {
                 || e.name.length()>80 || e.note.length()>200 || e.cents < -99999999999L || e.cents > 99999999999L
                 || e.alertIndex()<0 || (e.task()?e.name.trim().isEmpty():e.lead!=-1) || e.sent<0)
                 throw new JSONException("invalid entry");
+            if(modern) {
+                int lead=e.lead;
+                e.select(Integer.parseInt(r.getString("mask")));
+                if(e.lead!=lead) throw new JSONException("inconsistent reminders");
+            }
             data.add(e);
         }
-        return data;
+        return new Backup(data,modern?Accounts.decode(root):Accounts.defaults());
     }
-    void replace(List<Entry> rows) {
+    void replace(Backup backup) {
         SQLiteDatabase db=getWritableDatabase();
         db.beginTransaction();
         try {
             db.delete("entries",null,null);
-            for (Entry e:rows) save(e);
+            backup.book.write(db);
+            for (Entry e:backup.rows) {
+                e.id=0;
+                save(e);
+            }
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
     }

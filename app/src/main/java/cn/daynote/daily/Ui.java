@@ -143,6 +143,7 @@ abstract class Ui extends Activity {
     static int categoryIcon(String group) {
         switch(group) {
             case "餐饮": return R.drawable.ic_meal;
+            case "咖啡": return R.drawable.ic_coffee;
             case "交通": return R.drawable.ic_train;
             case "购物": return R.drawable.ic_bag;
             case "日用": return R.drawable.ic_cube;
@@ -157,6 +158,7 @@ abstract class Ui extends Activity {
     }
     static int categoryColor(String group) {
         switch(group) {
+            case "咖啡": return 0xffd9e8ff;
             case "餐饮": return 0xffffe6d6;
             case "交通": case "住房": case "奖助学金": return 0xffd8e9ff;
             case "购物": case "娱乐": return 0xffffdfef;

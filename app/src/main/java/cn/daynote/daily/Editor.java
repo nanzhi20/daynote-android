@@ -32,7 +32,10 @@ final class Editor {
     private TextView repeat, until, allDay;
     private LinearLayout endBox;
     private LocalTime timedClock;
-    private int timedLead;
+    private int timedMask;
+    private final Accounts accounts;
+    private final String originalCategory;
+    private final boolean originalIncome;
     private LocalDate initialDay,timedDay;
     private boolean datePicked;
     private static final String[] ALL_ALERTS={"不提醒","当天提醒","前一天提醒"};
@@ -45,8 +48,12 @@ final class Editor {
         a=activity;
         task=source.task();
         draft=source.id==0?source:Store.get(a).find(source.id);
+        accounts=task?null:Store.get(a).accounts();
+        originalCategory=source.id==0?null:source.group;
+        originalIncome=source.cents>0;
+        if(!task && source.id==0) draft.group=accounts.choices(originalIncome,null)[0];
         initialDay=source.requestedDay; timedDay=source.date;
-        timedClock=draft.time; timedLead=draft.lead;
+        timedClock=draft.time; timedMask=draft.mask();
         if(single) Series.detach(draft);
         amount=task||source.id==0?"":money(Math.abs(source.cents));
         replaceAmount=!amount.isEmpty();
@@ -152,8 +159,15 @@ final class Editor {
         reminder.setText(draft.alertLabel());
         preview.setVisibility(draft.lead<0?View.GONE:View.VISIBLE);
         if(draft.lead<0) return;
-        boolean past=draft.trigger()<=System.currentTimeMillis();
-        String status=draft.done?"已完成，提醒已暂停":past?"提醒时间已过":draft.reminderTime().format(ALERT)+" 提醒";
+        long now=System.currentTimeMillis();
+        List<String> lines=new ArrayList<>();
+        boolean past=true;
+        for(int i=LEADS.length-1;i>0;i--) if((draft.mask() & (1<<i))!=0) {
+            boolean elapsed=draft.triggerAt(i)<=now;
+            if(!elapsed) past=false;
+            lines.add(draft.start().minusMinutes(LEADS[i]).format(ALERT)+(elapsed?"  ·  已过":" 提醒"));
+        }
+        String status=draft.done?"已完成，提醒已暂停":TextUtils.join("\n",lines);
         if(!draft.done&&!past) {
             if(!Reminder.enabled(a)) status+=" · 通知未开启";
             else if(!Reminder.exact(a)) status+=" · 可能延迟";
@@ -250,7 +264,7 @@ final class Editor {
     }
     private void changeMode(boolean income) {
         if(income==(draft.cents>0)) return;
-        draft.cents=income?1:-1; draft.group=income?IN[0]:OUT[0];
+        draft.cents=income?1:-1; draft.group=accounts.choices(income,null)[0];
         updateCategories();
     }
     private void showAmount() {
@@ -275,7 +289,7 @@ final class Editor {
             a.pad(modes[i],2,4);
         }
         categories.removeAllViews();
-        String[] options=income?IN:OUT;
+        String[] options=accounts.choices(income,originalIncome==income?originalCategory:null);
         int current=Arrays.asList(options).indexOf(draft.group);
         LinearLayout row=null;
         for(int i=0;i<8;i++) {
@@ -285,16 +299,19 @@ final class Editor {
             if(!more && i>=options.length) continue;
             String label=more?(current>=7?draft.group:"更多"):options[i];
             boolean active=label.equals(draft.group);
-            ImageView badge=a.badge(cell,categoryIcon(label),active?SOFT:categoryColor(label),42);
+            String icon=accounts.icon(income,label);
+            ImageView badge=a.badge(cell,categoryIcon(icon),active?SOFT:categoryColor(icon),42);
             if(active) {
                 GradientDrawable ring=a.round(SOFT,24); ring.setStroke(a.dp(2),PRIMARY);
                 badge.setBackground(ring); badge.setColorFilter(PRIMARY);
             }
             a.gap(cell,3);
-            a.text(cell,label,13,active?PRIMARY:INK,active).setGravity(Gravity.CENTER);
+            TextView caption=a.text(cell,label,13,active?PRIMARY:INK,active);
+            caption.setMaxLines(1);caption.setEllipsize(TextUtils.TruncateAt.END);
+            caption.setGravity(Gravity.CENTER);
             cell.setSelected(active);
             a.tap(cell,()->{
-                if(more) choose("支出分类",options,current,i2->{draft.group=options[i2];updateCategories();});
+                if(more) choose(income?"收入分类":"支出分类",options,current,i2->{draft.group=options[i2];updateCategories();});
                 else {draft.group=label;updateCategories();}
             });
         }
@@ -313,26 +330,51 @@ final class Editor {
     private void toggleAllDay() {
         draft.allDay=!draft.allDay;
         if(draft.allDay) {
-            timedClock=draft.time; timedLead=draft.lead;
-            draft.time=LocalTime.of(9,0); draft.lead=timedLead<0?-1:0;
+            timedClock=draft.time; timedMask=draft.mask();
+            draft.time=LocalTime.of(9,0); draft.select(timedMask==0?0:1<<1);
             if(draft.id==0 && !datePicked) draft.date=initialDay;
         } else {
-            draft.time=timedClock; draft.lead=timedLead;
+            draft.time=timedClock; draft.select(timedMask);
             if(draft.id==0 && !datePicked) draft.date=timedDay;
         }
         updateTime();
     }
     private void chooseReminder() {
-        if(!draft.allDay) {
-            choose("提醒时间",ALERTS,draft.alertIndex(),i->{draft.lead=LEADS[i];updateTime();});
-            return;
+        Panel sheet=new Panel(false); chooser=sheet;
+        LinearLayout box=sheet.body;
+        a.pad(a.text(box,draft.allDay?"全天提醒":"提醒时间",20,INK,true),6,9);
+        a.pad(a.text(box,draft.allDay?"可多选，前一天和当天使用同一时刻":"可多选，已过的时间会自动跳过",13,SUB,false),6,6);
+        int[] mask={draft.mask()};
+        int[] ids=draft.allDay?new int[]{0,1,7}:new int[]{0,1,2,3,4,5,6,7};
+        List<TextView> rows=new ArrayList<>();
+        for(int n=0;n<ids.length;n++) {
+            TextView row=a.text(box,draft.allDay?ALL_ALERTS[n]:ALERTS[ids[n]],16,INK,false);
+            row.setMinimumHeight(a.dp(49));a.pad(row,14,9);
+            rows.add(row);
         }
-        choose("全天提醒",ALL_ALERTS,draft.lead<0?0:draft.lead==0?1:2,i->{
-            if(i==0) { draft.lead=-1; updateTime(); return; }
+        Runnable show=()->{
+            for(int n=0;n<ids.length;n++) {
+                boolean on=n==0?mask[0]==0:(mask[0]&(1<<ids[n]))!=0;
+                TextView row=rows.get(n);
+                row.setSelected(on);row.setTextColor(on?PRIMARY:INK);
+                row.setBackground(a.round(on?SOFT:Color.TRANSPARENT,15));
+                row.setCompoundDrawablesRelative(null,null,a.glyph(on?R.drawable.ic_checked:R.drawable.ic_empty,on?PRIMARY:SUB,22),null);
+            }
+        };
+        for(int n=0;n<ids.length;n++) {
+            int id=ids[n];
+            a.tap(rows.get(n),()->{mask[0]=id==0?0:mask[0]^(1<<id);show.run();});
+        }
+        show.run();
+        a.gap(sheet.surface,9);
+        a.add(sheet.surface,a.button("确定",PRIMARY,WHITE,()->{
+            sheet.dialog.dismiss();
+            if(!draft.allDay || mask[0]==0) {draft.select(mask[0]);updateTime();return;}
             new TimePickerDialog(a,(v,h,m)->{
-                draft.lead=i==1?0:1440; draft.time=LocalTime.of(h,m); updateTime();
+                draft.select(mask[0]);draft.time=LocalTime.of(h,m);updateTime();
             },draft.time.getHour(),draft.time.getMinute(),true).show();
-        });
+        }));
+        sheet.show();
     }
     private void chooseRepeat() {
         choose("重复规则",Series.LABELS,draft.repeat,i->{
@@ -415,9 +457,9 @@ final class Editor {
                     a.toast("已对齐到第一个符合规则的日期，请确认后再次保存"); return;
                 }
             } catch(IllegalArgumentException ex) { a.toast(ex.getMessage());return; }
-            boolean changed=previous==null || previous.lead!=draft.lead || !previous.start().equals(draft.start());
+            boolean changed=previous==null || previous.mask()!=draft.mask() || !previous.start().equals(draft.start());
             draft.sent=changed?0:previous.sent;
-            if(changed && draft.pending() && draft.trigger()<=System.currentTimeMillis()) {
+            if(changed && draft.pending() && draft.nextAfter(System.currentTimeMillis())==Long.MAX_VALUE && draft.repeat==0) {
                 updateTime(); a.toast("提醒时间已过，请调整时间或选择不提醒"); return;
             }
         } else {
@@ -438,7 +480,7 @@ final class Editor {
         Bundle b=new Bundle();
         b.putBoolean("task",task); b.putLong("id",draft.id);
         b.putString("date",draft.date.toString()); b.putString("time",draft.time.toString());
-        b.putString("group",draft.group); b.putInt("lead",draft.lead);
+        b.putString("group",draft.group); b.putInt("mask",draft.mask());
         b.putString("note",note.getText().toString()); b.putLong("cents",draft.cents);
         b.putString("name",task?title.getText().toString():""); b.putString("amount",amount);
         b.putBoolean("replace",replaceAmount);
@@ -447,7 +489,7 @@ final class Editor {
         b.putBoolean("future",future); b.putBoolean("allDay",draft.allDay);
         b.putInt("repeat",draft.repeat); b.putInt("weekdays",draft.weekdays); b.putInt("anchor",draft.anchor);
         b.putString("until",draft.until==null?null:draft.until.toString());
-        b.putString("timedClock",timedClock.toString()); b.putInt("timedLead",timedLead);
+        b.putString("timedClock",timedClock.toString()); b.putInt("timedMask",timedMask);
         return b;
     }
     static Editor restore(MainActivity a,Bundle b) {
@@ -458,14 +500,14 @@ final class Editor {
         Editor editor=new Editor(a,e,b.getBoolean("future"));
         Entry d=editor.draft;
         d.date=day; d.time=LocalTime.parse(b.getString("time")); d.group=b.getString("group");
-        d.lead=b.getInt("lead"); d.note=b.getString("note"); d.cents=b.getLong("cents");
+        d.note=b.getString("note"); d.cents=b.getLong("cents");
         d.name=b.getString("name"); editor.amount=b.getString("amount");
         editor.replaceAmount=b.getBoolean("replace");
         editor.timedDay=LocalDate.parse(b.getString("timedDay"));
         editor.initialDay=LocalDate.parse(b.getString("initialDay")); editor.datePicked=b.getBoolean("datePicked");
-        d.allDay=b.getBoolean("allDay"); d.repeat=b.getInt("repeat"); d.weekdays=b.getInt("weekdays");
+        d.allDay=b.getBoolean("allDay"); d.select(b.getInt("mask")); d.repeat=b.getInt("repeat"); d.weekdays=b.getInt("weekdays");
         d.anchor=b.getInt("anchor"); d.until=b.getString("until")==null?null:LocalDate.parse(b.getString("until"));
-        editor.timedClock=LocalTime.parse(b.getString("timedClock")); editor.timedLead=b.getInt("timedLead");
+        editor.timedClock=LocalTime.parse(b.getString("timedClock")); editor.timedMask=b.getInt("timedMask");
         return editor;
     }
     void release() { close(); }

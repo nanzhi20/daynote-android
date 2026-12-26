@@ -30,7 +30,7 @@ public class DaynoteTest {
     @Before public void open() {
         // Robolectric can reuse the process (and SQLiteOpenHelper) between tests.
         store=Store.get(org.robolectric.RuntimeEnvironment.getApplication());
-        store.replace(java.util.Collections.emptyList());
+        store.replace(new Store.Backup(java.util.Collections.emptyList(),Accounts.defaults()));
         controller=Robolectric.buildActivity(MainActivity.class).setup();
         activity=controller.get();
         home=activity.getWindow().getDecorView();
@@ -127,7 +127,7 @@ public class DaynoteTest {
         String json="{\"format\":\"daynote-1\",\"entries\":[{\"date\":\"2026-12-25\",\"time\":\"19:30\","
             +"\"cents\":0,\"name\":\"课程报告\",\"group\":\"课程\",\"note\":\"\",\"lead\":15,\"done\":false,\"sent\":0}]}";
         store.replace(Store.decode(json));
-        Entry e=Store.decode(store.exportData()).get(0);
+        Entry e=Store.decode(store.exportData()).rows.get(0);
         assertEquals("课程报告",e.name);
         assertEquals(LocalTime.of(19,15),e.reminderTime().toLocalTime());
         assertEquals("课程报告",store.nextDayTask(LocalDate.of(2026,12,24)).name);
@@ -220,8 +220,8 @@ public class DaynoteTest {
         tap(home,"导航到日程");tap(home,"列表");assertNotNull(find(home,"全天"));
         tap(home,"标为完成 阅读");assertTrue(store.find(rows.get(0).id).done);
         assertFalse(store.find(rows.get(1).id).done);
-        List<Entry> backup=Store.decode(store.exportData());
-        assertTrue(backup.get(1).allDay);assertEquals(rows.get(1).series,backup.get(1).series);
+        Store.Backup backup=Store.decode(store.exportData());
+        assertTrue(backup.rows.get(1).allDay);assertEquals(rows.get(1).series,backup.rows.get(1).series);
         store.replace(backup);assertEquals(rows.size(),store.list(null).size());
     }
     @Test public void repeatRulesAndSeriesEdits() {
@@ -265,6 +265,11 @@ public class DaynoteTest {
             db.execSQL("INSERT INTO entries VALUES(25,'2026-12-25','13:00',-750,'','餐饮','早餐',-1,0,0)");
             db.execSQL("INSERT INTO entries VALUES(26,'2026-12-26','14:00',0,'组会','科研','',15,1,123)");
             store.onUpgrade(db,1,2);
+            store.onUpgrade(db,2,3);
+            assertEquals(9,Accounts.read(db).choices(false,null).length);
+            try(android.database.Cursor alerts=db.rawQuery("SELECT extra_leads FROM entries WHERE id=26",null)) {
+                assertTrue(alerts.moveToFirst());assertEquals(0,alerts.getInt(0));
+            }
             try(android.database.Cursor c=db.rawQuery("SELECT id,cents,lead_min,done,sent,series,all_day FROM entries ORDER BY id",null)) {
                 assertTrue(c.moveToFirst());assertEquals(25,c.getInt(0));assertEquals(-750,c.getInt(1));
                 assertEquals("",c.getString(5));assertEquals(0,c.getInt(6));
@@ -303,5 +308,135 @@ public class DaynoteTest {
         rows=store.list(null);
         assertEquals(5,rows.size());assertEquals("休息",rows.get(1).name);
         assertEquals(first.until,rows.get(4).date);
+    }
+
+    @Test public void budgetOnlyCountsSelectedMonthExpenses() {
+        LocalDate today=LocalDate.now();
+        addBill(today,"餐饮","饭",-1250);
+        addBill(today,"工资","工资",85000);
+        addBill(today.minusMonths(1),"交通","地铁",-400);
+        tap(home,"导航到账本");tap(home,"设置预算");
+        ((EditText)find(dialog(),"支出预算（元）")).setText("100");
+        tap(dialog(),"保存预算");
+        assertNotNull(find(home,"预算剩余  ¥ 87.50"));
+        tap(home,"筛选收入");assertNotNull(find(home,"预算剩余  ¥ 87.50"));
+        tap(home,"上个月");assertNotNull(find(home,"设置预算"));
+        tap(home,"下个月");tap(home,"调整");
+        ((EditText)find(dialog(),"支出预算（元）")).setText("10.00");tap(dialog(),"保存预算");
+        assertNotNull(find(home,"已超支  ¥ 2.50"));
+        Accounts.setBudget(store,YearMonth.now(),0);
+        assertTrue(store.accounts().budgets.isEmpty());
+    }
+    @Test public void customCategoryFlow() {
+        tap(home,"导航到设置");tap(home,"收支分类");
+        View settings=dialog();
+        tap(settings,"＋ 新增分类");
+        ((EditText)find(dialog(),"分类名称")).setText("饮品");
+        tap(dialog(),"图标咖啡");tap(dialog(),"保存分类");
+        assertNotNull(find(settings,"饮品"));
+        tap(settings,"饮品");
+        assertNotNull(find(dialog(),"编辑分类"));tap(dialog(),"停用");
+        assertNotNull(find(settings,"已停用"));tap(settings,"饮品");tap(dialog(),"重新启用");
+        assertNull(find(settings,"已停用"));
+        tap(settings,"上移饮品");
+        assertEquals("饮品",store.accounts().choices(false,null)[8]);
+        tap(settings,"关闭");tap(home,"导航到今天");
+        tap(home,"记一笔");View bill=dialog();tap(bill,"更多");
+        tap(dialog(),"饮品");tap(dialog(),"确定");tap(bill,"8");tap(bill,"保存支出");
+        assertEquals("饮品",store.list(null).get(0).group);
+        assertEquals("咖啡",store.accounts().icon(false,"饮品"));
+    }
+    @Test public void categoryHistoryAndSafety() {
+        Entry expense=addBill(LocalDate.now(),"其他","水",-100);
+        Entry income=addBill(LocalDate.now(),"其他","零钱",100);
+        Accounts book=store.accounts();
+        Accounts.Category c=book.byType(false).get(8);
+        assertThrows(IllegalArgumentException.class,()->book.change(store,c,new Accounts.Category(false,"餐饮","交通",true)));
+        book.change(store,c,new Accounts.Category(false,"零食","餐饮",false));
+        assertEquals("零食",store.find(expense.id).group);
+        assertEquals("其他",store.find(income.id).group);
+        assertFalse(java.util.Arrays.asList(store.accounts().choices(false,null)).contains("零食"));
+        BillQuery q=new BillQuery();q.category="零食";assertEquals(1,q.results(store,1).size());
+        for(Accounts.Category item:book.byType(true).subList(1,6))
+            book.change(store,item,new Accounts.Category(true,item.name,item.icon,false));
+        Accounts.Category last=book.byType(true).get(0);
+        assertThrows(IllegalArgumentException.class,()->book.change(store,last,new Accounts.Category(true,last.name,last.icon,false)));
+    }
+    @Test public void multipleAlertsAndDraft() {
+        tap(home,"添加日程");View edit=dialog();
+        ((EditText)find(edit,"日程标题")).setText("通知测试");
+        tap(edit,"提醒");View picker=dialog();
+        tap(picker,"提前 1 小时");tap(picker,"提前 10 分钟");tap(picker,"准时提醒");tap(picker,"确定");
+        assertNotNull(find(edit,"3 次提醒"));
+        controller.recreate();tap(dialog(),"保存日程");
+        Entry e=store.list(null).get(0);
+        assertEquals(3,Integer.bitCount(e.mask()));
+        assertEquals(e.triggerAt(3),e.nextAfter(System.currentTimeMillis()));
+        assertEquals(e.triggerAt(1),e.nextAfter(e.triggerAt(3)));
+        e.done=true;assertEquals(Long.MAX_VALUE,e.nextAfter(0));
+    }
+    @Test public void coincidentSeriesAlertsAndNextOccurrence() {
+        org.robolectric.shadows.ShadowAlarmManager alarms=org.robolectric.Shadows.shadowOf(
+            activity.getSystemService(android.app.AlarmManager.class));
+        org.robolectric.Shadows.shadowOf(activity.getSystemService(android.app.NotificationManager.class))
+            .setNotificationsEnabled(true);
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true);
+        Entry model=new Entry(LocalDate.now().minusDays(1),true);
+        model.name="交作业";model.time=LocalTime.of(23,59);model.allDay=true;model.select(Entry.ALL_DAY_MASK);
+        model.repeat=Series.DAILY;model.until=model.date.plusDays(4);
+        store.changeSeries(null,model);
+        List<Entry> rows=store.list(null);
+        long due=rows.get(0).triggerAt(1);
+        assertEquals(due,rows.get(1).triggerAt(7));
+        android.content.Intent intent=new android.content.Intent("cn.daynote.daily.FIRE").putExtra("id",model.id).putExtra("due",due);
+        Reminder receiver=new Reminder();receiver.onReceive(activity,intent);
+        long stamp=store.find(rows.get(0).id).sent;
+        assertTrue(stamp>0);assertTrue(store.find(rows.get(1).id).sent>0);
+        receiver.onReceive(activity,intent);
+        assertEquals(stamp,store.find(rows.get(0).id).sent);
+        assertEquals(1,alarms.getScheduledAlarms().size());
+        long next=rows.get(1).triggerAt(1);
+        if(next<=System.currentTimeMillis()) next=rows.get(2).triggerAt(1);
+        assertEquals(next,alarms.peekNextScheduledAlarm().getTriggerAtMs());
+    }
+    @Test public void backupAndV2Compatibility() throws Exception {
+        Accounts.setBudget(store,YearMonth.now(),85000);
+        Accounts book=store.accounts();book.change(store,null,new Accounts.Category(false,"饮品","咖啡",true));
+        Entry e=new Entry(LocalDate.now().plusDays(2),true);e.name="报告";e.select((1<<1)|(1<<5));store.save(e);
+        String json=store.exportData();
+        store.replace(Store.decode(json));
+        assertEquals(85000L,store.accounts().budgets.get(YearMonth.now()).longValue());
+        assertEquals("咖啡",store.accounts().icon(false,"饮品"));
+        assertEquals(e.mask(),store.list(null).get(0).mask());
+        org.json.JSONObject legacy=new org.json.JSONObject(json);
+        legacy.put("format","daynote-2");legacy.remove("budgets");legacy.remove("categories");
+        legacy.getJSONArray("entries").getJSONObject(0).remove("mask");
+        store.replace(Store.decode(legacy.toString()));
+        assertEquals(30,store.list(null).get(0).lead);
+        assertEquals(0,store.list(null).get(0).extraLeads);
+        assertTrue(store.accounts().budgets.isEmpty());
+        org.json.JSONObject bad=new org.json.JSONObject(json);
+        bad.getJSONArray("entries").getJSONObject(0).put("mask",-1);
+        assertThrows(IllegalArgumentException.class,()->Store.decode(bad.toString()));
+    }
+
+    @Test public void firedAlertLeavesLaterTimeScheduled() {
+        org.robolectric.shadows.ShadowAlarmManager alarms=org.robolectric.Shadows.shadowOf(
+            activity.getSystemService(android.app.AlarmManager.class));
+        org.robolectric.Shadows.shadowOf(activity.getSystemService(android.app.NotificationManager.class))
+            .setNotificationsEnabled(true);
+        Entry e=new Entry(LocalDate.now().plusDays(1),true);
+        java.time.LocalDateTime future=java.time.LocalDateTime.now().plusMinutes(8);
+        e.date=future.toLocalDate();e.time=future.toLocalTime().withNano(0).withSecond(0);
+        e.name="答辩";e.select((1<<1)|(1<<4));store.save(e);
+        android.content.Intent fire=new android.content.Intent("cn.daynote.daily.FIRE")
+            .putExtra("id",e.id).putExtra("due",e.triggerAt(4));
+        new Reminder().onReceive(activity,fire);
+        assertTrue(store.find(e.id).pending());
+        assertTrue(store.find(e.id).sent>0);
+        assertEquals(e.triggerAt(1),alarms.peekNextScheduledAlarm().getTriggerAtMs());
+        Reminder.refresh(activity);assertEquals(1,alarms.getScheduledAlarms().size());
+        Entry updated=store.find(e.id);updated.done=true;activity.save(updated);
+        assertNull(alarms.peekNextScheduledAlarm());
     }
 }

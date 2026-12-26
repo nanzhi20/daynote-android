@@ -20,7 +20,31 @@ final class Entry {
     int repeat, weekdays, anchor;
     LocalDate until;
     String clockLabel() { return allDay?"全天":time.toString(); }
+    // Bit i follows LEADS[i]. Keep lead_min as the first alert for old records.
+    int extraLeads;
+    static final int ALL_DAY_MASK=(1<<1)|(1<<7);
+    static final int TIMED_MASK=(1<<LEADS.length)-2;
+    int mask() { return lead<0?0:(1<<alertIndex())|extraLeads; }
+    void select(int mask) {
+        if((mask & ~(allDay?ALL_DAY_MASK:TIMED_MASK))!=0) throw new IllegalArgumentException("invalid leads");
+        int first=mask==0?0:31-Integer.numberOfLeadingZeros(mask);
+        lead=LEADS[first];extraLeads=mask & ~(1<<first);
+    }
+    long triggerAt(int i) {
+        return start().minusMinutes(LEADS[i]).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
+    long nextAfter(long after) {
+        if(!task() || done || lead<0 || (sent!=0 && extraLeads==0)) return Long.MAX_VALUE;
+        long cutoff=Math.max(sent,after);
+        int selected=mask();
+        for(int i=LEADS.length-1;i>0;i--) if((selected & (1<<i))!=0) {
+            long at=triggerAt(i);
+            if(at>cutoff) return at;
+        }
+        return Long.MAX_VALUE;
+    }
     String alertLabel() {
+        if(extraLeads!=0) return Integer.bitCount(mask())+" 次提醒";
         return allDay && lead>=0 ? (lead==1440?"前一天 ":"当天 ")+time : ALERTS[alertIndex()];
     }
     int lead = -1;
@@ -44,7 +68,7 @@ final class Entry {
     LocalDateTime start() { return date.atTime(time); }
     LocalDateTime reminderTime() { return start().minusMinutes(lead); }
     long trigger() { return reminderTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(); }
-    boolean pending() { return task() && !done && lead >= 0 && sent == 0; }
+    boolean pending() { return nextAfter(0L)!=Long.MAX_VALUE; }
     static long sum(Iterable<Entry> data, boolean income) {
         long total = 0;
         for (Entry e : data) if ((e.cents > 0) == income) total += Math.abs(e.cents);

@@ -40,12 +40,12 @@ final class Series {
     static Entry occurrence(Entry model, LocalDate date, Entry old) {
         Entry row=new Entry(date,false);
         row.cents=0; row.name=model.name; row.group=model.group; row.note=model.note;
-        row.time=model.time; row.allDay=model.allDay; row.lead=model.lead;
+        row.time=model.time; row.allDay=model.allDay; row.select(model.mask());
         row.repeat=model.repeat; row.anchor=model.anchor; row.series=model.series;
         row.weekdays=model.weekdays; row.until=model.until;
         if(old!=null) {
             row.done=old.done;
-            if(row.start().equals(old.start()) && row.lead==old.lead) row.sent=old.sent;
+            if(row.start().equals(old.start()) && row.mask()==old.mask()) row.sent=old.sent;
         }
         return row;
     }

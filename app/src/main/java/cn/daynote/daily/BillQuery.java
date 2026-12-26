@@ -95,7 +95,13 @@ final class BillQuery {
         TextView cat=chip(a,a.row(body),q.category.isEmpty()?"全部分类":q.category);
         a.tap(cat,()->{
             Set<String> categories=new LinkedHashSet<>();
-            categories.add("全部分类"); Collections.addAll(categories,Entry.OUT); Collections.addAll(categories,Entry.IN);
+            categories.add("全部分类");
+            Store store=Store.get(a);
+            for(Accounts.Category c:store.accounts().categories) categories.add(c.name);
+            try(android.database.Cursor c=store.getReadableDatabase().rawQuery(
+                "SELECT DISTINCT category FROM entries WHERE cents<>0",null)) {
+                while(c.moveToNext()) categories.add(c.getString(0));
+            }
             String[] labels=categories.toArray(new String[0]);
             new AlertDialog.Builder(a).setTitle("账单分类").setItems(labels,(d,i)->{
                 q.category=i==0?"":labels[i];cat.setText(labels[i]);

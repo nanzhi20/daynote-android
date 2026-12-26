@@ -30,6 +30,7 @@ public final class MainActivity extends Ui {
     private LinearLayout page,nav,quick;
     private ScrollView scroll;
     private Store store;
+    private Accounts accounts;
     private final Handler clock=new Handler(Looper.getMainLooper());
     private final Runnable tick=new Runnable() {
         public void run() {
@@ -122,6 +123,7 @@ public final class MainActivity extends Ui {
     }
     private void render(boolean preserve) {
         int y=preserve?scroll.getScrollY():0;
+        if(tab!=2) accounts=store.accounts();
         page.removeAllViews();
         quick.setVisibility(tab==0?View.VISIBLE:View.GONE);
         for(int i=0;i<nav.getChildCount();i++) {
@@ -237,7 +239,9 @@ public final class MainActivity extends Ui {
                 return;
             }
             summary(bills,false);
-            gap(page,12);
+            gap(page,10);
+            new BookSettings(this,accounts,()->render(true)).budget(page,month,sum(bills,false));
+            gap(page,10);
             TextView search=add(page,button("搜索备注  ·  分类  ·  日期  ·  金额",WHITE,SUB,this::search),F,44,0);
             search.setGravity(Gravity.CENTER_VERTICAL);search.setTextSize(14);
             withIcon(search,R.drawable.ic_search,SUB,20);
@@ -297,8 +301,9 @@ public final class MainActivity extends Ui {
         for(Entry e:entries) {
             if(count++>0) line(c);
             LinearLayout r=row(c); pad(r,0,11);
-            boolean coffee=e.group.equals("餐饮") && e.note.contains("咖啡");
-            badge(r,coffee?R.drawable.ic_coffee:categoryIcon(e.group),coffee?0xffd9e8ff:categoryColor(e.group),41);
+            String icon=accounts.icon(e.cents>0,e.group);
+            if(icon.equals("餐饮") && e.note.contains("咖啡")) icon="咖啡";
+            badge(r,categoryIcon(icon),categoryColor(icon),41);
             gap(r,11);
             LinearLayout col=add(r,box(false),0,W,1);
             TextView name=text(col,e.note.isEmpty()?e.group:e.note,16,INK,true);
@@ -395,9 +400,13 @@ public final class MainActivity extends Ui {
                 gap(col,4); text(col,Series.description(e)+"重复",12,SUB,false);
             }
             if(!e.done && e.lead>=0) {
-                boolean expired=e.trigger()<=System.currentTimeMillis();
-                String status=e.sent>0?"已通知":!enabled?"通知未开启":expired?"提醒时间已过":e.alertLabel()+(exact?"":" · 可能延迟");
-                int tint=e.sent==0&&(!enabled||!exact||expired)?WARM:SUB;
+                long next=e.nextAfter(System.currentTimeMillis());
+                boolean expired=next==Long.MAX_VALUE;
+                String upcoming=e.alertLabel();
+                if(!expired && e.extraLeads!=0) upcoming+=" · 下次 "+Instant.ofEpochMilli(next)
+                    .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("M/d HH:mm"));
+                String status=expired && e.sent>0?"已通知":!enabled?"通知未开启":expired?"提醒时间已过":upcoming+(exact?"":" · 可能延迟");
+                int tint=expired && e.sent>0?SUB:(!enabled||!exact||expired)?WARM:SUB;
                 gap(col,6); withIcon(text(col,status,13,tint,false),R.drawable.ic_alert,tint,16);
             }
             tap(r,()->edit(e));
@@ -472,7 +481,7 @@ public final class MainActivity extends Ui {
             }
         }
         render(false);
-        if(entry.lead>=0 && (entry.repeat!=0 || entry.pending() && entry.trigger()>System.currentTimeMillis())) requestReminder();
+        if(entry.lead>=0 && (entry.repeat!=0 || entry.nextAfter(System.currentTimeMillis())!=Long.MAX_VALUE)) requestReminder();
         else toast("已保存");
     }
     private void requestReminder() {
@@ -523,19 +532,24 @@ public final class MainActivity extends Ui {
         option(a,R.drawable.ic_clock,"精确提醒",precise?"已开启":"可能延迟",precise,this::exactPermission);
         gap(page,10);
         text(page,"声音和振动跟随系统通知设置。",13,SUB,false);
+        title(page,"账本",null,null);
+        option(card(page),R.drawable.ic_tag,"收支分类","管理",false,()->new BookSettings(this,accounts,()->{
+            query=null;render(true);
+        }).categories());
         title(page,"本地数据",null,null);
         LinearLayout b=card(page);
         option(b,R.drawable.ic_upload,"导出备份","JSON",false,()->selectFile(true));
         option(b,R.drawable.ic_download,"恢复备份","选择文件",false,()->selectFile(false));
         gap(page,10);
-        text(page,"恢复将覆盖本机数据。备份为明文文件，请妥善保管。",13,SUB,false);
-        gap(page,34);
-        ImageView logo=add(page,new ImageView(this),F,58,0); logo.setImageResource(R.drawable.logo);
-        gap(page,10);
+        text(page,"恢复会覆盖账单、日程、分类与预算。备份为明文文件，请妥善保管。",13,SUB,false);
+        gap(page,12);
+        LinearLayout about=row(page);about.setGravity(Gravity.CENTER);
+        ImageView logo=add(about,new ImageView(this),32,32,0); logo.setImageResource(R.drawable.logo);
+        gap(about,9);
         String version="";
         try { version=getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
         catch(android.content.pm.PackageManager.NameNotFoundException ignored) { }
-        text(page,"日序   "+version,15,INK,true).setGravity(Gravity.CENTER);
+        add(about,label("日序   "+version,14,SUB,true),W,W,0);
     }
     private void selectFile(boolean export) {
         Intent i=new Intent(export?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT)
@@ -566,15 +580,20 @@ public final class MainActivity extends Ui {
                             if(bytes.size()>16*1024*1024) throw new IOException("file too large");
                         }
                     }
-                    List<Entry> rows=Store.decode(bytes.toString("UTF-8"));
+                    Store.Backup backup=Store.decode(bytes.toString("UTF-8"));
                     runOnUiThread(()->{
                         if(isFinishing()||isDestroyed()) return;
-                        confirm("替换本机数据？","备份中共有 "+rows.size()+" 条记录。恢复将覆盖当前账单和日程，建议先导出当前数据。","确认恢复",()->{
+                        confirm("替换本机数据？","备份中共有 "+backup.rows.size()+" 条记录。恢复将覆盖当前账单、日程、分类和预算，建议先导出当前数据。","确认恢复",()->{
                             List<Entry> old=store.list("cents=0 AND lead_min>=0");
-                            try { store.replace(rows); }
+                            try { store.replace(backup); }
                             catch(RuntimeException ex) { toast("恢复失败，原数据已保留"); return; }
-                            for(Entry e:old) Reminder.cancel(this,e);
-                            Reminder.refresh(this); render(false); toast("已恢复 "+rows.size()+" 条记录");
+                            Set<String> canceled=new HashSet<>();
+                            for(Entry e:old) {
+                                if(e.series.isEmpty() || canceled.add(e.series)) Reminder.cancel(this,e);
+                                else if(e.sent>0) getSystemService(android.app.NotificationManager.class).cancel("event"+e.id,1);
+                            }
+                            query=null;filter=0;
+                            Reminder.refresh(this); render(false); toast("已恢复 "+backup.rows.size()+" 条记录");
                         });
                     });
                 }
